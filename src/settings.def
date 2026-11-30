@@ -83,6 +83,13 @@ SETTING("graphics", "lod_distance",
              SF_UNSHIPPED | SF_SLIDER | SF_PERCENT, WARNING_NONE,
              "How far away boats, trucks and scenery keep their full detail. "
              "100% is the original game; Max never lowers it."))
+SETTING("graphics", "fog_distance",
+        STORE(VCT_STORE_UINT, fog_distance, "100", NULL, 100, 300),
+        SHOW(GROUP_GFX_PICTURE, "Fog distance", ST_UINT,
+             SF_UNSHIPPED | SF_SLIDER | SF_PERCENT, WARNING_NONE,
+             "How far you can see before the fog closes in. 100% is the "
+             "original game; further can show where a course stops being "
+             "drawn."))
 SETTING("graphics", "frame_rate",
         STORE(VCT_STORE_ENUM, frame_rate, "30", "30|60", 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Frame rate", ST_ENUM, SF_UNSHIPPED, WARNING_NONE,

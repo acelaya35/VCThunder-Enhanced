@@ -48,6 +48,9 @@ typedef struct {
     int      present;           /* show what was rendered; a harness says no */
     int      scale;             /* integer window scale, from [graphics] window_scale */
     int      render_scale;      /* internal GPU target scale, 1..8 */
+    int      fog_distance;      /* fog reaches this % as far; 100 = the game's */
+    float    fog_scale;         /* fog_distance / 100: fog is looked up at
+                                 * 1/w times this, so exactly 1 at 100 */
     int      threads;           /* rasteriser workers; 0 = one per core, 1 = off */
     int      raster_width;      /* refreshed from the host at each surface open */
     int      raster_height;

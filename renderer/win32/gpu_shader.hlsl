@@ -393,7 +393,8 @@ MainPSOut main_ps(MainOut i)
     src.a = combine_i(ac0.y, fac.a, aother, alocal, alocal, mix0.y);
 
     if (fog_on != 0) {
-        uint ff = fog_factor_i(i.oow);
+        /* fog_scale, raster.c's: 1 at the default multiplies exactly. */
+        uint ff = fog_factor_i(i.oow * asfloat(pd[18].y));
         uint3 fc = uint3((fog_color >> 16) & 255,
                          (fog_color >> 8) & 255, fog_color & 255);
         src.rgb = uint3((int3(src.rgb) +

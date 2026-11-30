@@ -354,6 +354,10 @@ void vgl_init(void)
     vgl_cfg.render_scale   = (int)cfg_num("VCGLIDE_RENDER_SCALE", 1);
     if (vgl_cfg.render_scale < 1) vgl_cfg.render_scale = 1;
     if (vgl_cfg.render_scale > 8) vgl_cfg.render_scale = 8;
+    vgl_cfg.fog_distance   = (int)cfg_num("VCGLIDE_FOG_DISTANCE", 100);
+    if (vgl_cfg.fog_distance < 100) vgl_cfg.fog_distance = 100;
+    if (vgl_cfg.fog_distance > 300) vgl_cfg.fog_distance = 300;
+    vgl_cfg.fog_scale = (float)vgl_cfg.fog_distance / 100.0f;
     /* 0 = one worker per logical processor. 1 turns threading off, which is
      * the control every performance claim about it is measured against. */
     vgl_cfg.threads        = (int)cfg_num("VCGLIDE_THREADS", 0);

@@ -890,6 +890,7 @@ typedef struct {
     unsigned window_scale;/* integer host-window scale; 0 = largest that fits */
     unsigned render_scale;/* wrapper's internal render multiplier; 1 = native */
     unsigned lod_distance;/* mesh detail switch distance, %; 500 = always full */
+    unsigned fog_distance;/* fog reaches this % as far; 100 = the game's own  */
     int  fullscreen;      /* start borderless-fullscreen; Alt+Enter toggles   */
     char aspect[16];      /* raster | 4:3 | 16:9 | stretch; see window.c   */
     char bezel[MAX_PATH]; /* bezel art, a PNG; "off" or "" = none          */

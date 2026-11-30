@@ -554,6 +554,8 @@ static void vcglide_configure(void)
     SetEnvironmentVariableA("VCGLIDE_VSYNC", g_cfg.vsync);
     snprintf(n, sizeof n, "%u", g_cfg.render_scale > 0 ? g_cfg.render_scale : 1);
     SetEnvironmentVariableA("VCGLIDE_RENDER_SCALE", n);
+    snprintf(n, sizeof n, "%u", g_cfg.fog_distance ? g_cfg.fog_distance : 100);
+    SetEnvironmentVariableA("VCGLIDE_FOG_DISTANCE", n);
     /* Its window is its own, so it needs the scale the host would have used.
      * Window and internal-render scale are deliberately separate: the first
      * only changes presentation size; the SDL GPU backend uses the second to

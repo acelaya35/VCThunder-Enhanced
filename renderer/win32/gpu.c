@@ -1541,6 +1541,12 @@ static void fill_ps(ps_data_t *ps, int need_tex, int need_tmu1)
     ps->u[7][2] = (unsigned)vgl_opt.lodclamp;
     ps->u[7][3] = (unsigned)vgl_opt.lodgrad;
     ps->u[18][0] = (unsigned)vgl_opt.forcelod;
+    {
+        uint32_t bits;
+
+        memcpy(&bits, &vgl_cfg.fog_scale, sizeof bits);
+        ps->u[18][1] = bits;            /* raster.c's fog_scale, as asfloat */
+    }
     ps->u[18][2] = vgl.blend_rgb_src == VGL_BLEND_ONE &&
                    vgl.blend_rgb_dst == VGL_BLEND_ZERO;
     texture_uniform(ps, 0, 8); texture_uniform(ps, 1, 11);

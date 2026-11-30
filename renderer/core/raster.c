@@ -591,7 +591,10 @@ static void raster_span(const setup_t *su, const pipe_t *pp, vgl_stats_t *st,
          * hardware's fog unit sits. It changes colour and never alpha, so the
          * alpha test below cannot tell the difference. */
         if (pp->fog_on) {
-            int f = fog_factor(acc[IW]);
+            /* The table as the game wrote it, read at fog_scale times 1/w:
+             * the same fog fog_scale times as far away. 1 multiplies
+             * exactly, so the default is the game's fog bit for bit. */
+            int f = fog_factor(acc[IW] * vgl_cfg.fog_scale);
 
             src_r = vgl_clamp8(src_r + lerp8(f, pp->fog_r - src_r));
             src_g = vgl_clamp8(src_g + lerp8(f, pp->fog_g - src_g));
