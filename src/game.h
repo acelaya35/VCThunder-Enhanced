@@ -84,6 +84,7 @@ typedef struct game_profile {
 
     /* ---- geometry / diagnostics ---- */
     uint32_t mesh3d_drawgroup, mesh3d_testbound, mesh3d_determinelod;
+    uint32_t mesh3d_drawwithlod, mesh3d_draw, xfm_pstacktop;
     uint32_t mesh3d_vtx_hit, mesh3d_vtx_miss;
     uint32_t vec3_calcunit, xmath_sqrt;
     uint32_t water_module_init, waterfall_module_init, water_draw;

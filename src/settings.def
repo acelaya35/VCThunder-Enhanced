@@ -77,6 +77,12 @@ SETTING("graphics", "render_scale",
              SF_NONE, WARNING_NONE,
              "Higher is sharper but needs a faster graphics card. The processor "
              "renderer always draws at 1x."))
+SETTING("graphics", "lod_distance",
+        STORE(VCT_STORE_UINT, lod_distance, "100", NULL, 100, 500),
+        SHOW(GROUP_GFX_PICTURE, "Detail distance", ST_UINT,
+             SF_UNSHIPPED | SF_SLIDER | SF_PERCENT, WARNING_NONE,
+             "How far away boats, trucks and scenery keep their full detail. "
+             "100% is the original game; Max never lowers it."))
 SETTING("graphics", "frame_rate",
         STORE(VCT_STORE_ENUM, frame_rate, "30", "30|60", 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Frame rate", ST_ENUM, SF_UNSHIPPED, WARNING_NONE,

@@ -209,6 +209,12 @@ ANCHORS = [
     ("mesh3d_testbound",   ["_mesh3d_TestBoundWithFrustum"],
                            "the cull that decides whether DrawGroup runs at all"),
     ("mesh3d_determinelod", ["_mesh3d_DetermineLod"], "detail selection"),
+    ("mesh3d_drawwithlod", ["_mesh3d_DrawWithLod"],
+                           "detail selection, then _mesh3d_Draw; Hydro inlines the walk"),
+    ("mesh3d_draw",        ["_mesh3d_Draw"],
+                           "draws the one level of detail it is given"),
+    ("xfm_pstacktop",      ["_Xfm_pStackTop"],
+                           "the current transform; DetermineLod's camera distance is its translation"),
     ("vec3_calcunit",      ["_vec3_CalcUnit"],  "one normalise; 3-8 calls/frame, not 12%"),
     ("xmath_sqrt",         ["_xmath_sqrt"],
                            "fld/fsqrt/ret: the in-situ instrumentation-overhead standard"),
@@ -3324,6 +3330,9 @@ def win32_diag_files(t):
     g = t.meta["diag"]
     d = os.path.dirname(t.exe)
     ddir = os.path.normpath(os.path.join(d, g["dir"]))
+    if not os.path.isdir(ddir):
+        # A pack's data/ (VCT_DUMPS pointing at one) keeps it beside the game.
+        ddir = os.path.join(os.path.dirname(d), f"{t.id}-diagnostics")
     if not os.path.isdir(ddir):
         ddir = os.path.join(REPO, "data", f"{t.id}-diagnostics")
     return [(os.path.join(ddir, g["exe"][0]), g["exe"][1]),

@@ -743,6 +743,9 @@ __declspec(dllexport) int shim_run(void)
 
     /* Diagnostic only, and off unless the INI asks for it. */
     profile_install(g_cfg.profile_ms);
+    /* After the profiler, whose timer on _mesh3d_DetermineLod it refuses to
+     * overwrite. */
+    lod_install(g_cfg.lod_distance);
     drawreplay_install(g_cfg.draw_replay, g_cfg.draw_replay_start,
                        g_cfg.draw_replay_control,
                        strcmp(g_cfg.frame_rate, "60") == 0, 1);

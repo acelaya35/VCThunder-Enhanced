@@ -2740,6 +2740,8 @@ static void slider_text(unsigned index, int pos, char *right, size_t size)
             snprintf(right, size, "Front at %d%%", (100 - pos) * 2);
         else
             snprintf(right, size, "Both at full");
+    } else if (!strcmp(d->key, "lod_distance") && pos >= (int)d->maximum) {
+        snprintf(right, size, "Max");
     } else if (d->flags & SF_PERCENT) {
         snprintf(right, size, "%d%%", pos);
     } else if (!strcmp(d->key, "xinput_device")) {

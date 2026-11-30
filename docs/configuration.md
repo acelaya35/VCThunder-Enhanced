@@ -538,6 +538,7 @@ trims (§4.3.1).
 | `render_scale` | `1` | 1..8, GPU only |
 | `upscale_2d` | `catmull_rom` | `bilinear` \| `catmull_rom` \| `fsr1`; above `render_scale` 1 (§3.2) |
 | `texmag` | `catmull_rom` | `bilinear` \| `catmull_rom`; 3D textures above `render_scale` 1 (§3.2) |
+| `lod_distance` | `100` | 100..500 %: each mesh keeps its detail that much further away; 500 never lowers it. Hydro and Offroad; picture only, never the race |
 | `frame_rate` | `30` | `30` \| `60`; 60 draws an interpolated picture between the game's own (§3.4) |
 | `vsync` | `auto` | `auto` \| `off`; `auto` never tears, `off` is for G-Sync/FreeSync; GPU only (§3.4) |
 | `aspect` | `raster` | `raster` \| `4:3` \| `16:9` \| `stretch`; `4:3` turns `widescreen` off |

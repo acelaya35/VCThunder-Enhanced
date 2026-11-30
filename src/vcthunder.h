@@ -225,6 +225,12 @@ void     audio_mask_unwind(int depth);
 unsigned audio_held_commands(void);   /* dropped since the last call */
 /* This thread is held: drop the voice command it is making, and count it. */
 int      audio_held(void);
+/* lod.c: [graphics] lod_distance. Each mesh switches detail percent/100 as far
+ * away; VCT_LOD_DISTANCE_MAX keeps every mesh at its first level. 100 or less
+ * installs nothing. 0 when it was asked for and refused, having said why. */
+#define VCT_LOD_DISTANCE_MAX 500u
+int      lod_install(unsigned percent);
+
 /* drawreplay.c: in-between pictures (frame_rate = 60), and the replay check. */
 int      drawreplay_install(unsigned samples, unsigned skip, int control,
                             int interp, int interp_state);
@@ -883,6 +889,7 @@ typedef struct {
     int  sse_ftz;         /* FTZ+DAZ on the render thread; measured inert   */
     unsigned window_scale;/* integer host-window scale; 0 = largest that fits */
     unsigned render_scale;/* wrapper's internal render multiplier; 1 = native */
+    unsigned lod_distance;/* mesh detail switch distance, %; 500 = always full */
     int  fullscreen;      /* start borderless-fullscreen; Alt+Enter toggles   */
     char aspect[16];      /* raster | 4:3 | 16:9 | stretch; see window.c   */
     char bezel[MAX_PATH]; /* bezel art, a PNG; "off" or "" = none          */

@@ -126,6 +126,7 @@ WS_SHIFT_TEST     := build/tests/ws-shift-test.exe
 NET_LINK_TEST     := build/tests/net-link-test.exe
 RUMBLE_TEST       := build/tests/rumble-model-test.exe
 BUTTON_TEST       := build/tests/button-mask-test.exe
+LOD_TEST          := build/tests/lod-test.exe
 LAUNCHER_PAD_TEST := build/tests/launcher-pad-test.exe
 KEYLOK_TEST       := build/tests/keylok-test.exe
 MENU_MODEL_TEST   := build/tests/menu-model-test.exe
@@ -443,7 +444,7 @@ conformance-accept: conformance-frames
 
 .PHONY: all check check-full defs deps pack pack-cfg pack-ini clean renderer tools shaders ini-doc-test \
         launcher-model-test launcher-pad-test \
-        config-test round-trip-test emitter-test button-test di-role-test import-test bezel-test \
+        config-test round-trip-test emitter-test button-test lod-test di-role-test import-test bezel-test \
         keylok-test menu-model-test cpu-test \
         FORCE \
         conformance conformance-frames conformance-accept widescreen-test net-link-test \
@@ -643,6 +644,9 @@ check:
 	@echo
 	@echo "== the 128-button mask, against the 32-bit code it replaced =="
 	@$(MAKE) --no-print-directory button-test
+	@echo
+	@echo "== mesh detail: lod.c's walk against the game's =="
+	@$(MAKE) --no-print-directory lod-test
 	@echo
 	@echo "== the launcher driven from a controller =="
 	@$(MAKE) --no-print-directory launcher-pad-test
@@ -844,6 +848,14 @@ $(BUTTON_TEST): tests/button_mask_test.c src/io.h src/vcthunder.h
 
 button-test: $(BUTTON_TEST)
 	@./$(BUTTON_TEST)
+
+# lod.c's level choice on chains built in memory, in each title's layout.
+$(LOD_TEST): tests/lod_test.c src/lod.c src/vcthunder.h src/game.h
+	@mkdir -p $(dir $@)
+	$(CC) $(LINK_CFLAGS) $(LDFLAGS_REPRO) -Isrc -Itests -o $@ $< -lkernel32
+
+lod-test: $(LOD_TEST)
+	@./$(LOD_TEST)
 
 # The launcher driven from a controller: what a press means and where a move
 # lands, on a pinned clock, with no window and no device.
