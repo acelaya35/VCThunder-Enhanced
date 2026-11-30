@@ -753,8 +753,9 @@ __declspec(dllexport) int shim_run(void)
         int inb = hz == 60 ? 1 : hz == 120 ? 3 : hz == 240 ? 7 : 0;
         DEVMODEA dm;
 
-        drawreplay_install(g_cfg.draw_replay, g_cfg.draw_replay_start,
-                           g_cfg.draw_replay_control, inb, 1);
+        if (drawreplay_install(g_cfg.draw_replay, g_cfg.draw_replay_start,
+                               g_cfg.draw_replay_control, inb, 1) && inb)
+            water_waves_install();
         memset(&dm, 0, sizeof dm);
         dm.dmSize = sizeof dm;
         if (inb && EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm) &&

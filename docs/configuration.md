@@ -200,8 +200,8 @@ picture is drawn between each two of the game's own: the game's own draw, run on
 state interpolated halfway between the two ticks and put back afterwards. Nothing is blended as an
 image. Real frames reach the screen about 17 ms later. When an
 in-between would make the game's tick late it is skipped, so a machine that cannot keep up shows
-30 fps rather than slowing the game. Some motion stays at 30: particles, the water's own animation,
-HUD animation.
+30 fps rather than slowing the game. Some motion stays at 30: particles, the water's animated
+textures, HUD animation. Hydro's waves move with every picture.
 
 `120` and `240` draw three and seven in-betweens a tick, each the game's draw on its state that
 fraction of the way between the two ticks, on an even grid that ends at the real picture. A picture

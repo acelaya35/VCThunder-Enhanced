@@ -236,6 +236,11 @@ int      lod_install(unsigned percent);
 int      drawreplay_install(unsigned samples, unsigned skip, int control,
                             int interp, int interp_state);
 void     drawreplay_swapped(uint64_t before_qpc, uint64_t after_qpc);
+/* Nonzero while an in-between picture draws on blended state. */
+int      drawreplay_in_between(void);
+/* water_waves.c: Hydro's integer wave phases at each in-between's own
+ * moment. Installed with interpolation; 0 when refused, having said why. */
+int      water_waves_install(void);
 /* After the loop's swap, sleep to just before the tick's deadline. */
 void     drawreplay_idle(int interval);
 /* Wall ms slept so far; the latest wake past its target and the wakes past

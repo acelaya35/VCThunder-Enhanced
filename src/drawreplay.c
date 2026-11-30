@@ -3372,6 +3372,12 @@ static void __cdecl dr_site(int parm)
         dr_draw(parm);
 }
 
+/* Inside an in-between draw, on blended state: what water_waves.c asks. */
+int drawreplay_in_between(void)
+{
+    return s_ip_mode == 3;
+}
+
 int drawreplay_install(unsigned samples, unsigned skip, int control,
                        int interp, int interp_state)
 {
