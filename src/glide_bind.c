@@ -1483,6 +1483,7 @@ static void gl_buffer_swap(int interval)
     LARGE_INTEGER before = { 0 }, after = { 0 };
 
     ws_frame_boundary();
+    boost_frame();
     /* Both titles fill their checksum cells during module init, well before
      * the first swap; this reads them until they are populated and then stops
      * asking. Diagnostic, and it writes nothing the game can see. */

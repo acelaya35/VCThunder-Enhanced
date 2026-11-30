@@ -340,6 +340,64 @@ static void mix_voice(av_voice_t *v, float *out, uint32_t frames)
     }
 }
 
+/* [graphics] boost_effect's muffle (boost.c): a two-pole low-pass across the
+ * whole mix, its cutoff falling from 12 kHz to 750 Hz and the level 18% as
+ * the amount goes 0..1. The game thread posts the amount as a float's bits;
+ * the mixer slews to it over 15 ms so no step clicks, and at rest it returns
+ * before touching a sample, so with the effect off the mix is the game's. */
+static volatile LONG s_muffle_bits;
+static float         s_muffle_cur;
+static float         s_lpf[2][2];
+
+void audio_set_boost_muffle(float amount)
+{
+    LONG bits;
+
+    if (!(amount > 0.0f))
+        amount = 0.0f;
+    else if (amount > 1.0f)
+        amount = 1.0f;
+    memcpy(&bits, &amount, sizeof bits);
+    InterlockedExchange(&s_muffle_bits, bits);
+}
+
+static void apply_boost_muffle(float *out, uint32_t frames)
+{
+    LONG bits = InterlockedCompareExchange(&s_muffle_bits, 0, 0);
+    float target, rate, slew, a = 1.0f, wet = 0.0f, gain = 1.0f;
+    uint32_t i;
+
+    memcpy(&target, &bits, sizeof target);
+    if (target < 1e-4f && s_muffle_cur < 1e-4f) {
+        s_muffle_cur = 0.0f;
+        memset(s_lpf, 0, sizeof s_lpf);
+        return;
+    }
+    rate = (float)(s_out_rate ? s_out_rate : AV_OUT_RATE);
+    slew = 1.0f / (0.015f * rate);
+    for (i = 0; i < frames; i++) {
+        float d = target - s_muffle_cur;
+        int c;
+
+        s_muffle_cur += d > slew ? slew : d < -slew ? -slew : d;
+        if ((i & 15u) == 0u) {
+            float m = s_muffle_cur;
+            float fc = 12000.0f * powf(750.0f / 12000.0f, m);
+
+            a = 1.0f - expf(-2.0f * 3.14159265f * fc / rate);
+            wet = m < 0.12f ? m / 0.12f : 1.0f;
+            gain = 1.0f - 0.18f * m;
+        }
+        for (c = 0; c < 2; c++) {
+            float x = out[2u * i + (uint32_t)c];
+
+            s_lpf[c][0] += a * (x - s_lpf[c][0]);
+            s_lpf[c][1] += a * (s_lpf[c][0] - s_lpf[c][1]);
+            out[2u * i + (uint32_t)c] = (x + (s_lpf[c][1] - x) * wet) * gain;
+        }
+    }
+}
+
 static void mix_block(float *out, uint32_t frames)
 {
     int i;
@@ -356,6 +414,7 @@ static void mix_block(float *out, uint32_t frames)
      * transport. Never nest the locks: its deallocator must be able to wait for
      * a mix before the game frees PCM. */
     audio_offroad_mix(out, frames, s_out_rate, s_user_gain);
+    apply_boost_muffle(out, frames);
 }
 
 /* Sum of up to 16 simultaneous voices at full scale will clip; the DS-XG's

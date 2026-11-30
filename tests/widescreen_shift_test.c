@@ -25,6 +25,7 @@
  * it (every caller is a setup or repair path), so a fixed answer is enough
  * and a wrong one would be caught by the states below. */
 int glide_view_width(void) { return 0; }
+int boost_wants_fov(void) { return 0; }
 
 shim_config_t g_cfg;
 const game_profile_t *g_game;

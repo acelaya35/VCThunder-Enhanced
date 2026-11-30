@@ -241,6 +241,13 @@ int      drawreplay_in_between(void);
 /* water_waves.c: Hydro's integer wave phases at each in-between's own
  * moment. Installed with interpolation; 0 when refused, having said why. */
 int      water_waves_install(void);
+
+/* boost.c: [graphics] boost_effect. Install once the profile is bound;
+ * boost_frame() once a tick, from the game's swap. boost_wants_fov() is
+ * whether the viewport hook is needed for it (Hydro, effect on). */
+void     boost_install(void);
+void     boost_frame(void);
+int      boost_wants_fov(void);
 /* After the loop's swap, sleep to just before the tick's deadline. */
 void     drawreplay_idle(int interval);
 /* Wall ms slept so far; the latest wake past its target and the wakes past
@@ -694,6 +701,8 @@ int  audio_install(void);
  * DATA cell. See audio.c. */
 int  audio_install_passthrough(void);
 void audio_shutdown(void);
+/* boost.c's muffle on the whole mix, 0 (none) .. 1; any thread. */
+void audio_set_boost_muffle(float amount);
 
 /* ------------------------------------------------------ audio_offroad.c: */
 
@@ -897,6 +906,7 @@ typedef struct {
     unsigned render_scale;/* wrapper's internal render multiplier; 1 = native */
     unsigned lod_distance;/* mesh detail switch distance, %; 500 = always full */
     unsigned fog_distance;/* fog reaches this % as far; 100 = the game's own  */
+    char boost_effect[16];/* off | subtle | normal | intense (boost.c)        */
     int  fullscreen;      /* start borderless-fullscreen; Alt+Enter toggles   */
     char aspect[16];      /* raster | 4:3 | 16:9 | stretch; see window.c   */
     char bezel[MAX_PATH]; /* bezel art, a PNG; "off" or "" = none          */

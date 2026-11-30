@@ -90,6 +90,13 @@ SETTING("graphics", "fog_distance",
              "How far you can see before the fog closes in. 100% is the "
              "original game; further can show where a course stops being "
              "drawn."))
+SETTING("graphics", "boost_effect",
+        STORE(VCT_STORE_ENUM, boost_effect, "off", "off|subtle|normal|intense",
+              0, 0),
+        SHOW(GROUP_GFX_PICTURE, "Boost effect", ST_ENUM, SF_UNSHIPPED,
+             WARNING_NONE,
+             "While boosting, Hydro's view widens, and in both games the sound "
+             "muffles as a long boost goes on."))
 SETTING("graphics", "frame_rate",
         STORE(VCT_STORE_ENUM, frame_rate, "30", "30|60|120|240", 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Frame rate", ST_ENUM, SF_UNSHIPPED, WARNING_NONE,

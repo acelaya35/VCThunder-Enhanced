@@ -64,6 +64,9 @@ void ws_settle(int native_width, int raster_width);
 int  ws_claim_primitive(const char *name, void *real, uint32_t va);
 /* Per swap: retire the margin census window. */
 void ws_frame_boundary(void);
+/* boost.c: add `bin` (65536 = 360 degrees) to every FOV the game sets, and
+ * re-set its last viewport with it now. 0 when there is no viewport hook. */
+int  ws_set_fov_boost(int bin);
 
 /* The seam origin in pixels, 0 when Hor+ is off or inert. */
 float ws_origin(void);

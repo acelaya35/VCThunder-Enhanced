@@ -162,6 +162,24 @@ static float rd_f(uint32_t va)
     return va ? *(const float *)(uintptr_t)va : 0.0f;
 }
 
+/* boost.c's FOV: binary-angle units (65536 = 360 degrees) added to every FOV
+ * the game asks for, and the game's last request, so a change re-applies
+ * now. The hook is this mode's own; with widescreen off it is installed for
+ * this alone and takes the pass-through branch. */
+#define WS_FOV_MAX_BIN 21845            /* 120 degrees, the most a boost reaches */
+static int   s_fov_boost_bin;
+static float s_vp_znear;
+static int   s_vp_fov, s_vp_have;
+
+static int boosted_fov(int fov)
+{
+    int eff = fov + s_fov_boost_bin;
+
+    if (s_fov_boost_bin <= 0 || fov <= 0 || fov >= WS_FOV_MAX_BIN)
+        return fov;
+    return eff > WS_FOV_MAX_BIN ? WS_FOV_MAX_BIN : eff;
+}
+
 /* Reject widescreen mode unless every required anchor is present. */
 static void __cdecl gl_viewport_init(float znear, int fov)
 {
@@ -181,6 +199,10 @@ static void __cdecl gl_viewport_init(float znear, int fov)
      * retain the widened value for sky/weather projection. */
     s_ws_native_fov = fov;
     s_ws_have_native_fov = 1;
+    s_vp_znear = znear;
+    s_vp_fov = fov;
+    s_vp_have = 1;
+    fov = boosted_fov(fov);
     if (s_ws_dx <= 0.0f || native <= 0 || wide <= native) {
         s_real_viewport_init(znear, fov);
         s_ws_viewport_generation++;
@@ -1519,8 +1541,17 @@ static void widescreen_arm(void)
     s_real_ws_race_update = NULL;
     s_real_ws_flag_icon = NULL;
     s_real_ws_select_draw = NULL;
-    if (!g_cfg.widescreen)
+    if (!g_cfg.widescreen) {
+        /* boost.c's FOV needs this mode's viewport hook and nothing else. */
+        if (boost_wants_fov() &&
+            game_require("boost effect", "_viewport_InitToFullScreen and its "
+                         "relocatable prologue",
+                         G->viewport_init && G->hook_viewport_init))
+            s_real_viewport_init = (viewport_init_fn)hook_call_through(
+                G->viewport_init, (void *)gl_viewport_init,
+                G->hook_viewport_init);
         return;
+    }
     if (!game_require("widescreen", "the sole writer of the viewport block and "
                       "its relocatable prologue",
                       G->viewport_init && G->hook_viewport_init) ||
@@ -1757,6 +1788,20 @@ void ws_arm(void)
 void ws_settle(int native_width, int raster_width)
 {
     widescreen_settle(native_width, raster_width);
+}
+
+int ws_set_fov_boost(int bin)
+{
+    if (!s_real_viewport_init)
+        return 0;
+    if (bin < 0)
+        bin = 0;
+    if (bin != s_fov_boost_bin) {
+        s_fov_boost_bin = bin;
+        if (s_vp_have)
+            gl_viewport_init(s_vp_znear, s_vp_fov);
+    }
+    return 1;
 }
 
 void ws_frame_boundary(void)

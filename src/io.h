@@ -532,6 +532,12 @@ typedef struct {
 } ffb_event_state_t;
 
 int  ffb_events_take(ffb_event_state_t *out);
+/* Whether the local racer's boost is firing, from game.h's boost_* chain:
+ * a flag as it stands, or fuel while it falls. One per caller, because the
+ * hold that bridges a tick with no physics step is timed against the
+ * caller's own samples. `when_ms` on io_clock_ms(); 0 with no chain. */
+typedef struct { float fuel_last; double fell_ms; int seen; } boost_detect_t;
+int  boost_detect(boost_detect_t *d, double when_ms);
 /* Hand ffb_events_take() to a title's own source instead (NULL undoes it). */
 void ffb_events_set_source(int (*take)(ffb_event_state_t *out));
 /* The channels rumble.c's last step consumed and the motors it commanded,

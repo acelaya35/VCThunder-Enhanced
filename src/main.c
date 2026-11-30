@@ -746,6 +746,7 @@ __declspec(dllexport) int shim_run(void)
     /* After the profiler, whose timer on _mesh3d_DetermineLod it refuses to
      * overwrite. */
     lod_install(g_cfg.lod_distance);
+    boost_install();
     {
         /* In-betweens a tick: the 30 Hz tick's share of the rate, less the
          * game's own picture. */

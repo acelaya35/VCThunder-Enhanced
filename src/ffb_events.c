@@ -168,9 +168,7 @@ static int      s_engine_seeded;
 static float    s_ev_engine;
 /* Boost FIRING, from the game's chain; see boost_poll(). */
 static int      s_ev_boosting;
-static float    s_fuel_last;
-static double   s_fuel_fell_ms;
-static int      s_fuel_seen;
+static boost_detect_t s_boost_det;
 static unsigned s_n_boost_on;
 #define BOOST_FUEL_HOLD_MS  120.0
 static int      s_ev_boost;          /* the RAW state, not a flag */
@@ -445,32 +443,42 @@ static int boost_cell(uint32_t *out)
 
 /* Firing or not, per tick. A flag is read as it stands. Fuel is firing while
  * it falls, held BOOST_FUEL_HOLD_MS so the second tick of a frame, which sees
- * no physics step and so no fall, does not read as a stop. A rise is a pickup. */
-static void boost_poll(double when_ms)
+ * no physics step and so no fall, does not read as a stop. A rise is a pickup.
+ * The state is the caller's: each polls at its own rate, and the hold is
+ * timed against its own samples. */
+int boost_detect(boost_detect_t *d, double when_ms)
 {
     uint32_t raw = 0;
+    float fuel;
+
+    if (!G || !G->boost_root || !G->boost_kind)
+        return 0;
+    if (!boost_cell(&raw)) {
+        d->seen = 0;
+        return 0;
+    }
+    if (G->boost_kind == 2)
+        return raw != 0;
+    memcpy(&fuel, &raw, sizeof fuel);
+    if (!(fuel > -1.0e6f && fuel < 1.0e6f))
+        fuel = 0.0f;
+    if (d->seen && fuel < d->fuel_last - 1.0e-4f)
+        d->fell_ms = when_ms;
+    d->fuel_last = fuel;
+    if (!d->seen) {
+        d->seen = 1;
+        return 0;
+    }
+    return d->fell_ms > 0.0 && when_ms - d->fell_ms <= BOOST_FUEL_HOLD_MS;
+}
+
+static void boost_poll(double when_ms)
+{
     int on;
 
     if (!G->boost_root || !G->boost_kind)
         return;
-    if (!boost_cell(&raw)) {
-        on = 0;
-        s_fuel_seen = 0;
-    } else if (G->boost_kind == 2) {
-        on = raw != 0;
-    } else {
-        float fuel;
-
-        memcpy(&fuel, &raw, sizeof fuel);
-        if (!(fuel > -1.0e6f && fuel < 1.0e6f))
-            fuel = 0.0f;
-        if (s_fuel_seen && fuel < s_fuel_last - 1.0e-4f)
-            s_fuel_fell_ms = when_ms;
-        on = s_fuel_seen && s_fuel_fell_ms > 0.0 &&
-             when_ms - s_fuel_fell_ms <= BOOST_FUEL_HOLD_MS;
-        s_fuel_last = fuel;
-        s_fuel_seen = 1;
-    }
+    on = boost_detect(&s_boost_det, when_ms);
     if (on && !s_ev_boosting) {
         s_n_boost_on++;
         event("boost firing");
