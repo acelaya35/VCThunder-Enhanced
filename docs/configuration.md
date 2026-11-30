@@ -713,7 +713,7 @@ stays out of the repository.
 | key | default | |
 |---|---|---|
 | `sounds` | `true` | edited WAVs, of any rate, mono or stereo 16-bit, play in place of the sound whose key ends their name |
-| `textures` | `true` | edited PNGs, at the texture's size or a whole multiple of it, replace the HT.R2 texture of their name (Hydro Thunder) |
+| `textures` | `true` | edited PNGs, at the texture's size or a whole multiple of it, replace the HT.R2 texture of their name (Hydro Thunder). At 2, 4 or 8 times the size (up to 2048), the GPU renderer draws the full picture; the game itself, and the CPU renderer, get it averaged down |
 | `models` | `true` | edited OBJs replace the HT.R2 model of their name (Hydro Thunder). Keep the exported material names (`m<k>_...`); any other material takes the PNG its MTL `map_Kd` names: a game texture's own name reuses it, any other image becomes a new texture (power-of-two, at most 256, no more than 8:1). A face in an unknown group joins the model's first |
 
 ### `[diagnostics]`

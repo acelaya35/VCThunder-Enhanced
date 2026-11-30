@@ -104,6 +104,14 @@ extern uint64_t s_tex_lookups, s_tex_probes;
 
 SDL_GPUSampler *sampler_for(const vgl_tmu_t *u, int no_tile);
 SDL_GPUTexture *texture_for(int tmu);
+/* The texture texture_for last bound for a unit is an HD replacement:
+ * shift is log2 of how much larger, large_lod the Glide level it stands for.
+ * 0 when it is the game's own. */
+int  texture_hd(int tmu, int *large_lod);
+int  queue_rgba(SDL_GPUTexture *texture, unsigned level, unsigned w,
+                unsigned h, const void *pixels);
+int  upload_rgba(SDL_GPUTexture *texture, unsigned level, unsigned w,
+                 unsigned h, const void *pixels);
 /* Every cached texture released and the cache emptied. */
 void gpu_tex_release(void);
 

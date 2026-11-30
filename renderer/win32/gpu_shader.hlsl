@@ -222,19 +222,35 @@ TexResult sample_unit(uint unit, float2 st, float lod, bool flat)
     uint frac;
     uint level = nearest_level(lod + bias, a.y, a.z, a.w, b.y != 0, frac);
     float2 uv = st / float2(max(b.z, 1u), max(b.w, 1u));
-    float4 c = unit == 0 ? tex0.SampleLevel(smp0, uv, float(level))
-                         : tex1.SampleLevel(smp1, uv, float(level));
+    /* An HD replacement (pd[base + 2].z = log2 of how much larger, .w the
+     * Glide level its mip 0 doubles): mip m stands for Glide level
+     * w + m - z. Never a coarser picture than the game's choice; a finer one
+     * wherever the surface is magnified past the level it holds. */
+    float mip = float(level);
+    float want = lod + bias;
+    uint hd = pd[base + 2].z;
+    if (hd != 0) {
+        float shift = float(hd), large = float(pd[base + 2].w);
+        float chosen = float(level) - large + shift;
+        want = want - large + shift;
+        mip = clamp(round(want), 0.0, chosen);
+    }
+    float4 c = unit == 0 ? tex0.SampleLevel(smp0, uv, mip)
+                         : tex1.SampleLevel(smp1, uv, mip);
     /* Magnified 3D only, and only its colour: alpha stays bilinear, so
      * coverage, the alpha test and blending see what they saw. The weight
      * rises from bilinear at 1:1 to Catmull-Rom at 2x, so no contour marks
      * where a surface crosses 1:1. Flat-w primitives are 2D and keep their
      * texels; the 2D layer has its own magnifier. */
-    float m = float(level) - (lod + bias);
+    float m = mip - want;
     if (pd[base + 2].y != 0 && !flat && m > 0.0) {
-        float2 size = float2(max(b.z >> level, 1u), max(b.w >> level, 1u));
+        uint mw, mh, mlevels;
+        if (unit == 0) tex0.GetDimensions(uint(mip), mw, mh, mlevels);
+        else           tex1.GetDimensions(uint(mip), mw, mh, mlevels);
+        float2 size = float2(max(mw, 1u), max(mh, 1u));
         float3 cr = unit == 0
-            ? catmull_rom_tex(tex0, smp0, uv, size, float(level))
-            : catmull_rom_tex(tex1, smp1, uv, size, float(level));
+            ? catmull_rom_tex(tex0, smp0, uv, size, mip)
+            : catmull_rom_tex(tex1, smp1, uv, size, mip);
         c.rgb = lerp(c.rgb, cr, saturate(m));
     }
     r.c = uint4(clamp(c * 255.0 + 0.5, 0.0, 255.0));

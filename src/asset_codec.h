@@ -122,6 +122,16 @@ int    tex_encode(const tex_info_t *t, const uint8_t *obj, size_t n,
 int tex_build(const uint8_t *rgba, uint32_t w, uint32_t h, abuf_t *out,
               uint32_t *ow, uint32_t *oh, uint32_t *ofmt);
 
+/* The key the renderer knows a texture by in texture memory: FNV-1a 64 over
+ * its Glide format, its largest level's width and height (each a u32,
+ * little-endian) and that level's texel bytes. renderer/core/hd.c's
+ * vgl_hd_key is the same function. */
+uint64_t tex_hd_key(uint32_t fmt, uint32_t w, uint32_t h, const uint8_t *texels,
+                    size_t bytes);
+/* RGBA8 of w x h, area-averaged into tw x th (no larger). */
+void rgba_shrink(const uint8_t *src, uint32_t w, uint32_t h, uint8_t *dst,
+                 uint32_t tw, uint32_t th);
+
 /* ---- PNG ---------------------------------------------------------------- */
 /* RGBA8 in, a PNG out (deflate with fixed codes). */
 int png_write(abuf_t *out, const uint8_t *rgba, uint32_t w, uint32_t h);

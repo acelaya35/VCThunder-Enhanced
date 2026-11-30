@@ -731,6 +731,9 @@ int  asset_extract_run(const char *data_dir, const char *mods_dir, int force,
  * as it reads HT.R2. win32_bind.c passes the game's opens, reads and
  * closes through here; any thread. */
 void tex_mods_install(void);
+/* glide_bind.c: an HD picture for the texture whose largest level has key
+ * (asset_codec.c's tex_hd_key). */
+int  glide_set_hd_texture(uint64_t key, const uint8_t *rgba, int w, int h);
 void tex_mods_opened(const char *path, HANDLE h, DWORD access);
 BOOL tex_mods_readfile(HANDLE h, void *buf, DWORD n, DWORD *got,
                        OVERLAPPED *ov);

@@ -584,7 +584,7 @@ SDL_GPUGraphicsPipeline *layer_pipeline(SDL_GPUShader *ps, int depth,
     return SDL_CreateGPUGraphicsPipeline(device(), &ci);
 }
 
-static int upload_rgba(SDL_GPUTexture *texture, unsigned level,
+int upload_rgba(SDL_GPUTexture *texture, unsigned level,
                        unsigned w, unsigned h, const void *pixels)
 {
     SDL_GPUTransferBufferCreateInfo tci;
@@ -635,7 +635,7 @@ static int upload_rgba(SDL_GPUTexture *texture, unsigned level,
  * Rows and offsets satisfy SDL's documented D3D12 alignment, and the shared
  * transfer arena is cycled at command-buffer boundaries rather than creating
  * and releasing one driver object for every upload. */
-static int queue_rgba(SDL_GPUTexture *texture, unsigned level,
+int queue_rgba(SDL_GPUTexture *texture, unsigned level,
                       unsigned w, unsigned h, const void *pixels)
 {
     SDL_GPUTextureTransferInfo src;
@@ -1512,6 +1512,12 @@ static void texture_uniform(ps_data_t *ps, int tmu, int base)
     ps->u[base + 2][1] = s_scale > 1 && s_texmag_catmull &&
                          u->mag_filter != VGL_TEXFILTER_POINT &&
                          !vgl.chroma_mode;
+    /* An HD replacement: how much larger, and the level it replaces. */
+    {
+        int large = 0;
+        ps->u[base + 2][2] = (unsigned)texture_hd(tmu, &large);
+        ps->u[base + 2][3] = (unsigned)large;
+    }
 }
 
 static void fill_ps(ps_data_t *ps, int need_tex, int need_tmu1)

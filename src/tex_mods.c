@@ -179,6 +179,36 @@ static int ov_cmp(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
+/* An HD picture for a texture: hd is w*k x h*k RGBA for a power-of-two k
+ * up to 8, texels the level-0 bytes the game will download. Logged; 0 when
+ * it is not one the renderer takes. */
+static int register_hd(const char *what, uint32_t fmt, uint32_t w, uint32_t h,
+                       uint32_t bpp, const uint8_t *texels, const uint8_t *hd,
+                       uint32_t hw, uint32_t hh)
+{
+    uint64_t key = tex_hd_key(fmt, w, h, texels, (size_t)w * h * bpp);
+
+    if (!glide_set_hd_texture(key, hd, (int)hw, (int)hh)) {
+        LOGW("texture mods: %s: the renderer took no %ux%u picture (it needs "
+             "the GPU renderer and a vcglide.dll of this build)", what, hw, hh);
+        return 0;
+    }
+    LOGI("texture mods: %s drawn from its %ux%u picture (the game holds %ux%u "
+         "format %u, key %016llx)", what, hw, hh, w, h, fmt,
+         (unsigned long long)key);
+    return 1;
+}
+
+/* k when pw x ph is t's size times a power of two from 2 to 8, else 0. */
+static uint32_t hd_factor(uint32_t pw, uint32_t ph, uint32_t w, uint32_t h)
+{
+    uint32_t k;
+    for (k = 2; k <= 8; k *= 2)
+        if (pw == w * k && ph == h * k && pw <= 2048 && ph <= 2048)
+            return k;
+    return 0;
+}
+
 static unsigned s_ov_cap;
 
 /* snprintf that says whether it all fitted: a cut-off path is a wrong
@@ -285,6 +315,9 @@ static int texture_for(const char *image, const char *model, char out[R2_NAME_LE
     char why[96] = "";
     unsigned j;
     uint8_t ent[R2_DIRENT_SIZE], *ov;
+    uint8_t *hd_pending = NULL;
+    uint32_t hd_w = 0, hd_h = 0;
+    tex_info_t hd_ti;
 
     if (b2 > base)
         base = b2;
@@ -322,6 +355,26 @@ static int texture_for(const char *image, const char *model, char out[R2_NAME_LE
         return 0;
     }
     free(png);
+    /* An image larger than the texture made from it is drawn at up to 8x. */
+    {
+        uint32_t f = 1;
+        while (f < 8 && tw * f * 2 <= w && th * f * 2 <= h && tw * f * 2 <= 2048 &&
+               th * f * 2 <= 2048)
+            f *= 2;
+        if (f > 1) {
+            tex_info_t ti;
+            uint8_t *big = (uint8_t *)malloc((size_t)tw * f * th * f * 4);
+            if (big && tex_parse(o.p, o.n, &ti)) {
+                rgba_shrink(rgba, w, h, big, tw * f, th * f);
+                hd_pending = big;
+                hd_w = tw * f;
+                hd_h = th * f;
+                hd_ti = ti;
+                big = NULL;
+            }
+            free(big);
+        }
+    }
     free(rgba);
     /* M, the model's own two letters, X, and seven of the image's path:
      * a name the game's 6-bit directory can hold. */
@@ -339,6 +392,7 @@ static int texture_for(const char *image, const char *model, char out[R2_NAME_LE
     at = tail_append(o.p, o.n, NULL, 0, ent + 12);
     if (!at) {
         abuf_free(&o);
+        free(hd_pending);
         return 0;
     }
     /* Its directory entry, after the game's last one: offset, size, no
@@ -350,17 +404,23 @@ static int texture_for(const char *image, const char *model, char out[R2_NAME_LE
         memcpy(ent, v, 12);
     }
     abuf_free(&o);
-    if (!(ov = (uint8_t *)malloc(R2_DIRENT_SIZE)))
+    if (!(ov = (uint8_t *)malloc(R2_DIRENT_SIZE))) {
+        free(hd_pending);
         return 0;
+    }
     memcpy(ov, ent, R2_DIRENT_SIZE);
     if (!add_overlay((uint64_t)s_dir_off + (uint64_t)(s_count + s_nnew) * R2_DIRENT_SIZE,
-                     R2_DIRENT_SIZE, ov))
+                     R2_DIRENT_SIZE, ov)) {
+        free(hd_pending);
         return 0;
+    }
     if (s_nnew == s_newtex_cap) {
         unsigned nc = s_newtex_cap ? s_newtex_cap * 2 : 16;
         tm_newtex_t *g = (tm_newtex_t *)realloc(s_newtex, nc * sizeof *g);
-        if (!g)
+        if (!g) {
+            free(hd_pending);
             return 0;
+        }
         s_newtex = g;
         s_newtex_cap = nc;
     }
@@ -369,6 +429,14 @@ static int texture_for(const char *image, const char *model, char out[R2_NAME_LE
     s_nnew++;
     LOGI("model mods: %s becomes new texture %s (%ux%u, format %u)", image,
          name, tw, th, fmt);
+    if (hd_pending) {
+        /* The texels the game will download: the object's largest level, in
+         * the tail where it was just appended. */
+        const uint8_t *obj_in_tail = s_tail + (size_t)(at - s_tail_at);
+        register_hd(name, hd_ti.fmt, hd_ti.w, hd_ti.h, hd_ti.bpp,
+                    obj_in_tail + hd_ti.texel_off, hd_pending, hd_w, hd_h);
+        free(hd_pending);
+    }
     snprintf(out, R2_NAME_LEN + 1, "%s", name);
     return 1;
 }
@@ -638,8 +706,9 @@ static void build(const char *r2_path)
     for (p = 0; p < s_npng; p++) {
         r2_entry_t e;
         uint8_t *obj = NULL, *png = NULL, *rgba = NULL, *texels = NULL;
+        uint8_t *hd = NULL;
         size_t pn = 0;
-        uint32_t pw, ph;
+        uint32_t pw, ph, hd_k = 0;
         tex_info_t t;
         char why[96] = "";
 
@@ -670,13 +739,20 @@ static void build(const char *r2_path)
                    !png_read(png, pn, &rgba, &pw, &ph, why, sizeof why)) {
             LOGW("texture mods: %s: %s; skipped", s_png[p].path,
                  why[0] ? why : "cannot read it");
-        } else if (!fit(&rgba, pw, ph, t.w, t.h)) {
+        } else if ((hd_k = hd_factor(pw, ph, t.w, t.h)) != 0 &&
+                   !(hd = (uint8_t *)malloc((size_t)pw * ph * 4))) {
+            LOGW("texture mods: no memory for %s's HD picture", e.name);
+        } else if (/* keep the full-size picture before fit() shrinks it */
+                   (hd && (memcpy(hd, rgba, (size_t)pw * ph * 4), 0)) ||
+                   !fit(&rgba, pw, ph, t.w, t.h)) {
             LOGW("texture mods: %s is %ux%u; %s is %ux%u (or a whole multiple "
                  "of it); skipped", s_png[p].path, pw, ph, e.name, t.w, t.h);
         } else if (!(texels = (uint8_t *)malloc(t.texel_bytes)) ||
                    !tex_encode(&t, obj, (size_t)e.size + 4, rgba, texels)) {
             LOGW("texture mods: %s could not be converted; skipped", e.name);
         } else {
+            if (hd)
+                register_hd(e.name, t.fmt, t.w, t.h, t.bpp, texels, hd, pw, ph);
             if (add_overlay((uint64_t)e.off + t.texel_off,
                             (uint32_t)t.texel_bytes, texels))
                 done++;
@@ -688,6 +764,7 @@ static void build(const char *r2_path)
         free(png);
         free(rgba);
         free(texels);
+        free(hd);
     }
     if (s_nnew) {
         /* The header's entry count, so the game reads the new entries. */

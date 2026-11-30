@@ -385,6 +385,21 @@ void vgl_spec_end(void);
 void vgl_tex_init(void);
 void vgl_tex_free(void);
 int  vgl_tex_export_rgba(int tmu, int lod, uint8_t *dst, unsigned pitch);
+
+/* hd.c: larger pictures for textures the host knows by content. A texture's
+ * key is vgl_hd_key over its format, its largest level's size and that
+ * level's bytes as they sit in texture memory. */
+#define VGL_HD_LEVELS 13                /* 4096 down to 1                   */
+typedef struct {
+    uint64_t key;
+    int      w, h, levels;
+    int      lw[VGL_HD_LEVELS], lh[VGL_HD_LEVELS];
+    uint8_t *px[VGL_HD_LEVELS];         /* RGBA8, a box chain from w x h    */
+} vgl_hd_t;
+uint64_t        vgl_hd_key(int format, int w, int h, const uint8_t *texels,
+                           size_t bytes);
+unsigned        vgl_hd_count(void);
+const vgl_hd_t *vgl_hd_find(uint64_t key);
 /* Return the selected chain's mip levels whose texture-memory byte ranges
  * were written after `since_ver`. Bit N represents absolute Glide LOD N. */
 uint32_t vgl_tex_dirty_mips(int tmu, unsigned since_ver);

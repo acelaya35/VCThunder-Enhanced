@@ -467,6 +467,7 @@ static void test_tex_build(void)
         { 64, 64, 0, 64, 64, TEX_ARGB_1555 },
         { 10, 200, 128, 8, 64, TEX_ARGB_4444 },     /* 8:1 at most */
         { 1, 1, 255, 1, 1, TEX_ARGB_1555 },
+        { 1024, 512, 255, 256, 128, TEX_ARGB_1555 },  /* proportions kept */
     };
     size_t c;
 

@@ -24,6 +24,8 @@ typedef struct {
     uint64_t age;
     int hash_next;
     SDL_GPUTexture *texture;
+    const vgl_hd_t *hd;                 /* sampled in place of the game's   */
+    int hd_shift;                       /* log2 of how much larger          */
 } tex_cache_t;
 
 typedef struct {
@@ -212,13 +214,67 @@ static uint64_t texture_palette_key(int tmu, const vgl_tmu_t *u)
     return s_palette_current_key[tmu];
 }
 
+/* The HD replacement for the chain a unit holds, by the content of its
+ * largest level, or NULL. A mipmapped texture is usually split across both
+ * units, even levels on one and odd on the other, and blended by LOD: the
+ * half holding the largest level takes the picture (and every level of its
+ * chain from it), the other keeps the game's own, and close up, where the
+ * picture matters, the blend is all the first. */
+static const vgl_hd_t *hd_for(const vgl_tmu_t *u, int *shift)
+{
+    int L = u->large_lod, w, h, k;
+    uint64_t n;
+    const vgl_hd_t *hd;
+
+    if (!vgl_hd_count() || L < 0 || L > VGL_MAX_LOD || u->lod_off[L] < 0 ||
+        !u->mem)
+        return NULL;
+    w = u->lod_w[L];
+    h = u->lod_h[L];
+    n = (uint64_t)w * (uint64_t)h * u->bpp;
+    if ((uint64_t)u->base + (uint32_t)u->lod_off[L] + n > u->mem_bytes)
+        return NULL;
+    {
+        uint64_t key = vgl_hd_key(u->format, w, h,
+                                  u->mem + u->base + (uint32_t)u->lod_off[L],
+                                  (size_t)n);
+        hd = vgl_hd_find(key);
+        /* Verbose only: every texture looked for and what it hashed to, so
+         * a picture that never takes shows as a key the host never sent. */
+        vgl_log(1, "hd: base 0x%08lx format %d %dx%d lod %d..%d mask %d key "
+                "%08lx%08lx%s", (unsigned long)u->base, u->format, w, h,
+                u->large_lod, u->small_lod, u->even_odd,
+                (unsigned long)(key >> 32), (unsigned long)key,
+                hd ? " -> picture" : "");
+    }
+    if (!hd)
+        return NULL;
+    for (k = 1; k <= 4; k++)
+        if (hd->w == w << k && hd->h == h << k) {
+            *shift = k;
+            return hd;
+        }
+    return NULL;
+}
+
+int texture_hd(int tmu, int *large_lod)
+{
+    const tex_cache_t *e = s_bound_tex[tmu];
+
+    if (!e || !e->hd)
+        return 0;
+    *large_lod = e->large_lod;
+    return e->hd_shift;
+}
+
 SDL_GPUTexture *texture_for(int tmu)
 {
     const vgl_tmu_t *u = &vgl.tmu[tmu];
     tex_cache_t *slot = NULL;
     uint64_t pal_key;
     uint32_t dirty_mips = ~0u;
-    int i, new_identity;
+    int i, new_identity, hd_shift = 0;
+    const vgl_hd_t *hd = NULL;
     LARGE_INTEGER begin, end;
 
     if (!u->valid || u->lvl_first < 0) return s_white;
@@ -264,6 +320,18 @@ SDL_GPUTexture *texture_for(int tmu)
     new_identity = !texture_identity_matches(slot, tmu, u, pal_key);
     if (new_identity)
         dirty_mips = ~0u;
+    /* Whether this is a texture the player has redrawn larger: decided by
+     * the largest level's content, so again whenever that level changes. */
+    if (new_identity || (dirty_mips & (1u << u->large_lod))) {
+        hd = hd_for(u, &hd_shift);
+        if (!new_identity && (hd != slot->hd || hd_shift != slot->hd_shift)) {
+            new_identity = 1;           /* a different size of texture      */
+            dirty_mips = ~0u;
+        }
+    } else {
+        hd = slot->hd;
+        hd_shift = slot->hd_shift;
+    }
 
     /* The texture is deliberately 256-wide (or its aspect-ratio counterpart)
      * with absolute Glide LOD numbers as GPU mip indices. Split even/odd chains
@@ -277,14 +345,49 @@ SDL_GPUTexture *texture_for(int tmu)
         texture_unbind(slot);
         if (slot->texture) SDL_ReleaseGPUTexture(device(), slot->texture);
         memset(slot, 0, sizeof *slot);
-        slot->texture = make_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
-                                     SDL_GPU_TEXTUREUSAGE_SAMPLER,
-                                     u->lod_w[0], u->lod_h[0],
-                                     VGL_MAX_LOD + 1);
-        if (!slot->texture) goto fail;
+        if (hd) {
+            /* The HD picture at mip 0 and its chain under it, as far as the
+             * game's own chain reaches: mip m is Glide level
+             * large_lod + m - shift. */
+            int levels = hd_shift + (u->small_lod - u->large_lod) + 1, m;
+
+            if (levels > hd->levels)
+                levels = hd->levels;
+            slot->texture = make_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                                         SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                                         (unsigned)hd->w, (unsigned)hd->h,
+                                         (unsigned)levels);
+            if (!slot->texture) goto fail;
+            /* Larger than half the upload arena: its own transfer, waited
+             * for, which is still before any draw that samples it. */
+            for (m = 0; m < levels; m++) {
+                unsigned lw = (unsigned)hd->lw[m], lh = (unsigned)hd->lh[m];
+                int ok = (uint64_t)lw * lh * 4u > 4u * 1024u * 1024u
+                    ? upload_rgba(slot->texture, (unsigned)m, lw, lh, hd->px[m])
+                    : queue_rgba(slot->texture, (unsigned)m, lw, lh, hd->px[m]);
+                if (!ok)
+                    goto fail;
+            }
+            {
+                static unsigned seen;
+                vgl_log_capped(&seen, 64, "hd: tmu %d base 0x%08lx drawn from "
+                               "a %dx%d picture", tmu, (unsigned long)u->base,
+                               hd->w, hd->h);
+            }
+        } else {
+            slot->texture = make_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                                         SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                                         u->lod_w[0], u->lod_h[0],
+                                         VGL_MAX_LOD + 1);
+            if (!slot->texture) goto fail;
+        }
     }
-    if (!queue_texture_mips(slot->texture, tmu, dirty_mips))
+    /* An HD texture's picture is the player's, whatever the game writes
+     * around it; the game's own levels are uploaded only without one. */
+    if (!hd && !queue_texture_mips(slot->texture, tmu, dirty_mips))
         goto fail;
+    slot->hd = hd;
+    slot->hd_shift = hd ? hd_shift : 0;
     slot->used = 1; slot->tmu = tmu; slot->base = u->base;
     slot->even_odd = u->even_odd;
     slot->small_lod = u->small_lod; slot->large_lod = u->large_lod;

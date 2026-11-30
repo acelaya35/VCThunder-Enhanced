@@ -601,6 +601,21 @@ static void bezel_init(void)
     bezel_free(&b);
 }
 
+/* [mods] textures drawn larger than the game holds them (tex_mods.c):
+ * handed to the renderer, which samples them in place of the texture whose
+ * largest level has this key. 0 when the renderer cannot take one. */
+int glide_set_hd_texture(uint64_t key, const uint8_t *rgba, int w, int h)
+{
+    typedef int (__stdcall *hd_fn)(uint32_t, uint32_t, const void *, int, int);
+    hd_fn fn = s_glide ? (hd_fn)(void *)GetProcAddress(s_glide,
+                                                        "vglSetHdTexture@20")
+                       : NULL;
+
+    if (!fn)
+        return 0;
+    return fn((uint32_t)key, (uint32_t)(key >> 32), rgba, w, h);
+}
+
 static void vcglide_init(void)
 {
     typedef void (__stdcall *init_fn)(void);

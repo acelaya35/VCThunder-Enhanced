@@ -2299,10 +2299,13 @@ static uint32_t pow2_floor(uint32_t v)
     return p;
 }
 
+void rgba_shrink(const uint8_t *src, uint32_t w, uint32_t h, uint8_t *dst,
+                 uint32_t tw, uint32_t th);
+
 int tex_build(const uint8_t *rgba, uint32_t w, uint32_t h, abuf_t *out,
               uint32_t *ow, uint32_t *oh, uint32_t *ofmt)
 {
-    uint32_t tw, th, l, x, y, fmt, lod_large, aspect, ratio;
+    uint32_t tw, th, l, fmt, lod_large, aspect, ratio;
     int alpha = 0, partial = 0;
     uint8_t *img, hdr[0x28];
     size_t i;
@@ -2310,29 +2313,20 @@ int tex_build(const uint8_t *rgba, uint32_t w, uint32_t h, abuf_t *out,
 
     if (!w || !h)
         return 0;
-    tw = pow2_floor(w < 256 ? w : 256);
-    th = pow2_floor(h < 256 ? h : 256);
+    /* The picture's own proportions, its longer side at most 256. */
+    tw = pow2_floor(w);
+    th = pow2_floor(h);
+    while (tw > 256 || th > 256) {
+        tw = tw > 1 ? tw / 2 : 1;
+        th = th > 1 ? th / 2 : 1;
+    }
     if (tw > th * 8) tw = th * 8;
     if (th > tw * 8) th = tw * 8;
     /* Area average of the source into tw x th. */
     img = (uint8_t *)malloc((size_t)tw * th * 4);
     if (!img)
         return 0;
-    for (y = 0; y < th; y++)
-        for (x = 0; x < tw; x++) {
-            uint32_t x0 = x * w / tw, x1 = (x + 1) * w / tw;
-            uint32_t y0 = y * h / th, y1 = (y + 1) * h / th, c, sx, sy, n;
-            uint32_t sum[4] = { 0, 0, 0, 0 };
-            if (x1 <= x0) x1 = x0 + 1;
-            if (y1 <= y0) y1 = y0 + 1;
-            n = (x1 - x0) * (y1 - y0);
-            for (sy = y0; sy < y1; sy++)
-                for (sx = x0; sx < x1; sx++)
-                    for (c = 0; c < 4; c++)
-                        sum[c] += rgba[4 * ((size_t)sy * w + sx) + c];
-            for (c = 0; c < 4; c++)
-                img[4 * ((size_t)y * tw + x) + c] = (uint8_t)((sum[c] + n / 2) / n);
-        }
+    rgba_shrink(rgba, w, h, img, tw, th);
     for (i = 0; i < (size_t)tw * th; i++) {
         uint8_t a = img[4 * i + 3];
         if (a != 255) alpha = 1;
@@ -2386,4 +2380,48 @@ int tex_build(const uint8_t *rgba, uint32_t w, uint32_t h, abuf_t *out,
     *oh = th;
     *ofmt = fmt;
     return ok && !out->oom;
+}
+
+/* ---- HD ---------------------------------------------------------------- */
+uint64_t tex_hd_key(uint32_t fmt, uint32_t w, uint32_t h, const uint8_t *texels,
+                    size_t bytes)
+{
+    uint8_t head[12];
+    uint64_t k = 14695981039346656037ULL;
+    size_t i;
+
+    wr32(head, fmt);
+    wr32(head + 4, w);
+    wr32(head + 8, h);
+    for (i = 0; i < sizeof head; i++) {
+        k ^= head[i];
+        k *= 1099511628211ULL;
+    }
+    for (i = 0; i < bytes; i++) {
+        k ^= texels[i];
+        k *= 1099511628211ULL;
+    }
+    return k;
+}
+
+void rgba_shrink(const uint8_t *src, uint32_t w, uint32_t h, uint8_t *dst,
+                 uint32_t tw, uint32_t th)
+{
+    uint32_t x, y;
+
+    for (y = 0; y < th; y++)
+        for (x = 0; x < tw; x++) {
+            uint32_t x0 = x * w / tw, x1 = (x + 1) * w / tw;
+            uint32_t y0 = y * h / th, y1 = (y + 1) * h / th, c, sx, sy, n;
+            uint32_t sum[4] = { 0, 0, 0, 0 };
+            if (x1 <= x0) x1 = x0 + 1;
+            if (y1 <= y0) y1 = y0 + 1;
+            n = (x1 - x0) * (y1 - y0);
+            for (sy = y0; sy < y1; sy++)
+                for (sx = x0; sx < x1; sx++)
+                    for (c = 0; c < 4; c++)
+                        sum[c] += src[4 * ((size_t)sy * w + sx) + c];
+            for (c = 0; c < 4; c++)
+                dst[4 * ((size_t)y * tw + x) + c] = (uint8_t)((sum[c] + n / 2) / n);
+        }
 }
