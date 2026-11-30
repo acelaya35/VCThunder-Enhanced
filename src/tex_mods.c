@@ -27,6 +27,7 @@
 #include "vcthunder.h"
 #include "asset_codec.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -178,25 +179,373 @@ static int ov_cmp(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
+static unsigned s_ov_cap;
+
+/* snprintf that says whether it all fitted: a cut-off path is a wrong
+ * file, so callers treat it as none. */
+static int fits(char *out, size_t sz, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+static int fits(char *out, size_t sz, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+
+    va_start(ap, fmt);
+    n = vsnprintf(out, sz, fmt, ap);
+    va_end(ap);
+    return n >= 0 && (size_t)n < sz;
+}
+
+/* bytes is the overlay's from now on. */
+static int add_overlay(uint64_t off, uint32_t len, uint8_t *bytes)
+{
+    if (s_nov == s_ov_cap) {
+        unsigned nc = s_ov_cap ? s_ov_cap * 2u : 64u;
+        tm_overlay_t *g = (tm_overlay_t *)realloc(s_ov, nc * sizeof *g);
+        if (!g) {
+            free(bytes);
+            return 0;
+        }
+        s_ov = g;
+        s_ov_cap = nc;
+    }
+    s_ov[s_nov].off = off;
+    s_ov[s_nov].len = len;
+    s_ov[s_nov].bytes = bytes;
+    s_nov++;
+    return 1;
+}
+
+/* An object as it sits on disk -- the object, the reference count again,
+ * the references, the name again -- appended to the tail. Its offset in
+ * the file the game sees, or 0. */
+static uint64_t tail_append(const uint8_t *obj, size_t obj_n,
+                            const uint8_t *refs, uint32_t nref,
+                            const uint8_t name[R2_NAME_LEN])
+{
+    size_t img_n = obj_n + 4 + (size_t)nref * R2_REF_SIZE + R2_NAME_LEN;
+    size_t at = (s_tail_n + 3) & ~(size_t)3;
+    uint8_t *g;
+
+    if (s_tail_at + at + img_n >= (512ull << 20) ||
+        !(g = (uint8_t *)realloc(s_tail, at + img_n)))
+        return 0;
+    s_tail = g;
+    memset(s_tail + s_tail_n, 0, at - s_tail_n);
+    memcpy(s_tail + at, obj, obj_n);
+    memcpy(s_tail + at + obj_n, &nref, 4);
+    if (nref)
+        memcpy(s_tail + at + obj_n + 4, refs, (size_t)nref * R2_REF_SIZE);
+    memcpy(s_tail + at + img_n - R2_NAME_LEN, name, R2_NAME_LEN);
+    s_tail_n = at + img_n;
+    return s_tail_at + at;
+}
+
+/* ---- textures a model's own MTL adds ---------------------------------- */
+typedef struct {
+    char path[MAX_PATH];
+    char name[R2_NAME_LEN + 1];
+} tm_newtex_t;
+
+static const uint8_t *s_dir;            /* during build() only              */
+static uint32_t     s_dir_off, s_count;
+static tm_newtex_t *s_newtex;
+static unsigned     s_nnew, s_newtex_cap;
+static int          s_tmpl_ent = -1;    /* a texture's entry, for the rest  */
+
+static int dir_has(const char *name)
+{
+    uint32_t i;
+    unsigned k;
+
+    for (i = 0; i < s_count; i++) {
+        r2_entry_t e;
+        r2_entry(s_dir + (size_t)i * R2_DIRENT_SIZE, &e);
+        if (!_stricmp(e.name, name))
+            return 1;
+    }
+    for (k = 0; k < s_nnew; k++)
+        if (!_stricmp(s_newtex[k].name, name))
+            return 1;
+    return 0;
+}
+
+/* The texture an MTL's map_Kd shows, as an HT.R2 name: the game's own when
+ * the image is named after one of its textures (an exported PNG, or an edit
+ * of one), else a new texture made from the image. 0, having said why. */
+static int texture_for(const char *image, const char *model, char out[R2_NAME_LEN + 1])
+{
+    const char *base = strrchr(image, '\\'), *b2 = strrchr(image, '/');
+    char stem[MAX_PATH], name[R2_NAME_LEN + 1];
+    uint8_t *png = NULL, *rgba = NULL;
+    size_t pn = 0, k;
+    uint32_t w, h, tw, th, fmt;
+    uint64_t hsh, at;
+    abuf_t o = { 0 };
+    char why[96] = "";
+    unsigned j;
+    uint8_t ent[R2_DIRENT_SIZE], *ov;
+
+    if (b2 > base)
+        base = b2;
+    base = base ? base + 1 : image;
+    snprintf(stem, sizeof stem, "%s", base);
+    stem[strcspn(stem, ".")] = '\0';
+    if (strlen(stem) <= R2_NAME_LEN && dir_has(stem)) {
+        r2_entry_t e;
+        uint32_t i;
+        for (i = 0; i < s_count; i++) {
+            r2_entry(s_dir + (size_t)i * R2_DIRENT_SIZE, &e);
+            if (!_stricmp(e.name, stem) && (e.name[0] == 'T' || e.name[0] == 'M')) {
+                snprintf(out, R2_NAME_LEN + 1, "%s", e.name);
+                return 1;
+            }
+        }
+    }
+    for (j = 0; j < s_nnew; j++)
+        if (!_stricmp(s_newtex[j].path, image)) {
+            snprintf(out, R2_NAME_LEN + 1, "%s", s_newtex[j].name);
+            return 1;
+        }
+    if (s_tmpl_ent < 0) {
+        LOGW("model mods: HT.R2 has no texture entry to copy; %s unused", image);
+        return 0;
+    }
+    if (!(png = read_file(image, &pn)) ||
+        !png_read(png, pn, &rgba, &w, &h, why, sizeof why) ||
+        !tex_build(rgba, w, h, &o, &tw, &th, &fmt)) {
+        LOGW("model mods: %s: %s (a texture must be a PNG)", image,
+             why[0] ? why : "cannot read it");
+        free(png);
+        free(rgba);
+        abuf_free(&o);
+        return 0;
+    }
+    free(png);
+    free(rgba);
+    /* M, the model's own two letters, X, and seven of the image's path:
+     * a name the game's 6-bit directory can hold. */
+    hsh = snd_key(image, strlen(image));
+    do {
+        snprintf(name, sizeof name, "M%c%cX%07llX", model[1], model[2],
+                 (unsigned long long)(hsh & 0xfffffffull));
+        hsh = hsh * 6364136223846793005ull + 1442695040888963407ull;
+    } while (dir_has(name));
+    for (k = 0; name[k]; k++)
+        if (name[k] >= 'a' && name[k] <= 'z')
+            name[k] = (char)(name[k] - 32);
+    memset(ent, 0, sizeof ent);
+    memcpy(ent + 12, name, strlen(name));
+    at = tail_append(o.p, o.n, NULL, 0, ent + 12);
+    if (!at) {
+        abuf_free(&o);
+        return 0;
+    }
+    /* Its directory entry, after the game's last one: offset, size, no
+     * references, the name, and the rest copied from one of the game's. */
+    memcpy(ent + 0x18, s_dir + (size_t)s_tmpl_ent * R2_DIRENT_SIZE + 0x18,
+           R2_DIRENT_SIZE - 0x18);
+    {
+        uint32_t v[3] = { (uint32_t)at, (uint32_t)(o.n - 4), 0 };
+        memcpy(ent, v, 12);
+    }
+    abuf_free(&o);
+    if (!(ov = (uint8_t *)malloc(R2_DIRENT_SIZE)))
+        return 0;
+    memcpy(ov, ent, R2_DIRENT_SIZE);
+    if (!add_overlay((uint64_t)s_dir_off + (uint64_t)(s_count + s_nnew) * R2_DIRENT_SIZE,
+                     R2_DIRENT_SIZE, ov))
+        return 0;
+    if (s_nnew == s_newtex_cap) {
+        unsigned nc = s_newtex_cap ? s_newtex_cap * 2 : 16;
+        tm_newtex_t *g = (tm_newtex_t *)realloc(s_newtex, nc * sizeof *g);
+        if (!g)
+            return 0;
+        s_newtex = g;
+        s_newtex_cap = nc;
+    }
+    fits(s_newtex[s_nnew].path, MAX_PATH, "%s", image);
+    snprintf(s_newtex[s_nnew].name, R2_NAME_LEN + 1, "%s", name);
+    s_nnew++;
+    LOGI("model mods: %s becomes new texture %s (%ux%u, format %u)", image,
+         name, tw, th, fmt);
+    snprintf(out, R2_NAME_LEN + 1, "%s", name);
+    return 1;
+}
+
+/* "m3_TBBMISSPL13" and the like: a material the model already has. */
+static int own_material(const char *n)
+{
+    const char *p = n + 1;
+    if (n[0] != 'm' || *p < '0' || *p > '9')
+        return 0;
+    while (*p >= '0' && *p <= '9')
+        p++;
+    return *p == '_' || *p == '\0' || *p == '.';
+}
+
+/* The rest of a line from p, trimmed, into out. */
+static void line_rest(const char *p, char *out, size_t sz)
+{
+    size_t n;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    n = strcspn(p, "\r\n");
+    while (n && (p[n - 1] == ' ' || p[n - 1] == '\t'))
+        n--;
+    if (n >= sz)
+        n = sz - 1;
+    memcpy(out, p, n);
+    out[n] = '\0';
+}
+
+#define TM_EXTRA 32
+
+/* The materials an edited OBJ uses that its model does not have, each with
+ * the texture its MTL gives it. Returns how many, or -1 having said why. */
+static int new_materials(const char *obj_path, const char *text, size_t tn,
+                         const char *model, model_newmat_t *nm,
+                         char (*names)[128])
+{
+    char dir[MAX_PATH], mtl_path[MAX_PATH], line[MAX_PATH + 16], *slash;
+    const char *p = text, *end = text + tn;
+    uint8_t *mtl = NULL;
+    size_t mn = 0;
+    int n = 0, i;
+
+    snprintf(dir, sizeof dir, "%s", obj_path);
+    slash = strrchr(dir, '\\');
+    if (slash)
+        *slash = '\0';
+    else
+        snprintf(dir, sizeof dir, ".");
+    mtl_path[0] = '\0';
+    while (p < end) {
+        const char *nl = memchr(p, '\n', (size_t)(end - p));
+        size_t len = nl ? (size_t)(nl - p) : (size_t)(end - p);
+
+        if (len > 7 && !strncmp(p, "mtllib ", 7) && !mtl_path[0]) {
+            line_rest(p + 7, line, sizeof line);
+            if (!(line[0] && line[1] == ':'
+                      ? fits(mtl_path, sizeof mtl_path, "%s", line)
+                      : fits(mtl_path, sizeof mtl_path, "%s\\%s", dir, line)))
+                mtl_path[0] = '\0';
+        } else if (len > 7 && !strncmp(p, "usemtl ", 7)) {
+            line_rest(p + 7, line, sizeof line);
+            if (!own_material(line)) {
+                for (i = 0; i < n; i++)
+                    if (!strcmp(names[i], line))
+                        break;
+                if (i == n) {
+                    if (n == TM_EXTRA) {
+                        LOGW("model mods: %s uses more than %d new materials",
+                             obj_path, TM_EXTRA);
+                        return -1;
+                    }
+                    if (!fits(names[n], 128, "%s", line)) {
+                        LOGW("model mods: %s: a material name is too long",
+                             obj_path);
+                        return -1;
+                    }
+                    nm[n].mtl = names[n];
+                    nm[n].tex[0] = '\0';
+                    n++;
+                }
+            }
+        }
+        p += len + (nl ? 1 : 0);
+    }
+    if (!n)
+        return 0;
+    if (!mtl_path[0] || !(mtl = read_file(mtl_path, &mn))) {
+        LOGW("model mods: %s uses new materials but its MTL (%s) cannot be "
+             "read", obj_path, mtl_path[0] ? mtl_path : "no mtllib line");
+        return -1;
+    }
+    {
+        /* newmtl NAME ... map_Kd IMAGE, relative to the MTL. */
+        char cur[128] = "", mdir[MAX_PATH];
+        const char *q = (const char *)mtl, *qe = q + mn;
+
+        snprintf(mdir, sizeof mdir, "%s", mtl_path);
+        if ((slash = strrchr(mdir, '\\')) != NULL || (slash = strrchr(mdir, '/')) != NULL)
+            *slash = '\0';
+        while (q < qe) {
+            const char *nl = memchr(q, '\n', (size_t)(qe - q));
+            size_t len = nl ? (size_t)(nl - q) : (size_t)(qe - q);
+            const char *t = q;
+
+            while (t < q + len && (*t == ' ' || *t == '\t'))
+                t++;
+            if (!strncmp(t, "newmtl ", 7)) {
+                line_rest(t + 7, cur, sizeof cur);
+            } else if (!strncmp(t, "map_Kd ", 7)) {
+                char img[MAX_PATH], full[MAX_PATH], *c;
+                const char *v = t + 7;
+
+                /* Options first (-s 1 1 1, -bm 1...): skip to the path. */
+                line_rest(v, img, sizeof img);
+                while (img[0] == '-') {
+                    char *sp = strchr(img, ' ');
+                    if (!sp)
+                        break;
+                    memmove(img, sp + 1, strlen(sp + 1) + 1);
+                    while (img[0] && img[0] != '-' && (img[0] == '.' ||
+                           (img[0] >= '0' && img[0] <= '9'))) {
+                        sp = strchr(img, ' ');
+                        if (!sp)
+                            break;
+                        memmove(img, sp + 1, strlen(sp + 1) + 1);
+                    }
+                }
+                for (c = img; *c; c++)
+                    if (*c == '/')
+                        *c = '\\';
+                if (!(img[0] && img[1] == ':'
+                          ? fits(full, sizeof full, "%s", img)
+                          : fits(full, sizeof full, "%s\\%s", mdir, img)))
+                    full[0] = '\0';
+                for (i = 0; i < n; i++)
+                    if (!strcmp(nm[i].mtl, cur) && !nm[i].tex[0] &&
+                        !texture_for(full, model, nm[i].tex)) {
+                        free(mtl);
+                        return -1;
+                    }
+            }
+            q += len + (nl ? 1 : 0);
+        }
+    }
+    free(mtl);
+    for (i = 0; i < n; i++)
+        if (!nm[i].tex[0]) {
+            LOGW("model mods: %s: material '%s' has no map_Kd image in %s",
+                 obj_path, nm[i].mtl, mtl_path);
+            return -1;
+        }
+    return n;
+}
+
 /* One edited model: rebuilt, appended to the tail, and its directory entry
  * pointed there. */
-static int build_model(HANDLE h, const uint8_t *dir, uint32_t dir_off,
-                       uint32_t count, const tm_png_t *src)
+static int build_model(HANDLE h, const tm_png_t *src)
 {
     r2_entry_t e;
     uint32_t i;
-    uint8_t *obj = NULL, *text = NULL, *g;
-    size_t tn = 0, on, img_n, at;
+    uint8_t *obj = NULL, *text = NULL;
+    size_t tn = 0, on;
     model_built_t mb;
+    model_newmat_t nm[TM_EXTRA];
+    static char nm_names[TM_EXTRA][128];
     char why[160] = "";
-    int ok = 0;
+    int ok = 0, nnew;
+    uint64_t at;
 
-    for (i = 0; i < count; i++) {
-        r2_entry(dir + (size_t)i * R2_DIRENT_SIZE, &e);
+    for (i = 0; i < s_count; i++) {
+        r2_entry(s_dir + (size_t)i * R2_DIRENT_SIZE, &e);
         if (!_stricmp(e.name, src->name) && e.name[0] == 'G')
             break;
     }
-    if (i == count) {
+    if (i == s_count) {
         LOGW("model mods: %s names no model in HT.R2; skipped", src->path);
         return 0;
     }
@@ -208,46 +557,38 @@ static int build_model(HANDLE h, const uint8_t *dir, uint32_t dir_off,
         LOGW("model mods: cannot read %s or its original; skipped", src->path);
         goto out;
     }
+    nnew = new_materials(src->path, (const char *)text, tn, e.name, nm, nm_names);
+    if (nnew < 0) {
+        LOGW("model mods: %s skipped", src->path);
+        goto out;
+    }
     if (!model_from_obj(obj, on, obj + on + 4, e.nref, (const char *)text, tn,
-                        &mb, why, sizeof why)) {
+                        nm, (unsigned)nnew, &mb, why, sizeof why)) {
         LOGW("model mods: %s: %s; skipped", src->path, why);
         goto out;
     }
-    /* On disk: object, nref, references, then the name again. */
-    img_n = mb.obj_n + 4 + (size_t)mb.nref * R2_REF_SIZE + R2_NAME_LEN;
-    at = (s_tail_n + 3) & ~(size_t)3;
-    if (s_tail_at + at + img_n >= (512ull << 20) ||
-        !(g = (uint8_t *)realloc(s_tail, at + img_n))) {
+    at = tail_append(mb.obj, mb.obj_n, mb.refs, mb.nref,
+                     s_dir + (size_t)i * R2_DIRENT_SIZE + 12);
+    if (!at) {
         LOGW("model mods: no room for %s; skipped", src->path);
         model_built_free(&mb);
         goto out;
     }
-    s_tail = g;
-    memset(s_tail + s_tail_n, 0, at - s_tail_n);
-    memcpy(s_tail + at, mb.obj, mb.obj_n);
-    memcpy(s_tail + at + mb.obj_n, &mb.nref, 4);
-    memcpy(s_tail + at + mb.obj_n + 4, mb.refs, (size_t)mb.nref * R2_REF_SIZE);
-    memcpy(s_tail + at + img_n - R2_NAME_LEN,
-           dir + (size_t)i * R2_DIRENT_SIZE + 12, R2_NAME_LEN);
-    s_tail_n = at + img_n;
     {
         /* The entry: offset, size (less the object's own header) and
          * reference count; its name and the rest are untouched. */
         uint8_t *ent = (uint8_t *)malloc(12);
         uint32_t v[3];
 
-        if (!ent) {
+        v[0] = (uint32_t)at;
+        v[1] = (uint32_t)(mb.obj_n - 4);
+        v[2] = mb.nref;
+        if (!ent || (memcpy(ent, v, 12),
+                     !add_overlay((uint64_t)s_dir_off + (uint64_t)i * R2_DIRENT_SIZE,
+                                  12, ent))) {
             model_built_free(&mb);
             goto out;
         }
-        v[0] = (uint32_t)(s_tail_at + at);
-        v[1] = (uint32_t)(mb.obj_n - 4);
-        v[2] = mb.nref;
-        memcpy(ent, v, 12);
-        s_ov[s_nov].off = (uint64_t)dir_off + (uint64_t)i * R2_DIRENT_SIZE;
-        s_ov[s_nov].len = 12;
-        s_ov[s_nov].bytes = ent;
-        s_nov++;
     }
     LOGI("model mods: %s replaces %s (%s)", src->path, e.name, why);
     model_built_free(&mb);
@@ -288,8 +629,13 @@ static void build(const char *r2_path)
         s_real_end = (uint64_t)sz.QuadPart;
         s_tail_at = (s_real_end + 3) & ~3ull;
     }
-    s_ov = (tm_overlay_t *)calloc(s_npng ? s_npng : 1, sizeof *s_ov);
-    for (p = 0; s_ov && p < s_npng; p++) {
+    s_dir = dir;
+    s_dir_off = dir_off;
+    s_count = count;
+    for (i = 0; i < count && s_tmpl_ent < 0; i++)
+        if (dir[(size_t)i * R2_DIRENT_SIZE + 12] == 'M')
+            s_tmpl_ent = (int)i;
+    for (p = 0; p < s_npng; p++) {
         r2_entry_t e;
         uint8_t *obj = NULL, *png = NULL, *rgba = NULL, *texels = NULL;
         size_t pn = 0;
@@ -298,7 +644,7 @@ static void build(const char *r2_path)
         char why[96] = "";
 
         if (s_png[p].model) {
-            done += (unsigned)build_model(h, dir, dir_off, count, &s_png[p]);
+            done += (unsigned)build_model(h, &s_png[p]);
             continue;
         }
 
@@ -309,7 +655,10 @@ static void build(const char *r2_path)
                 break;
         }
         if (i == count) {
-            LOGW("texture mods: %s names no texture in HT.R2; skipped",
+            /* Not a texture's name: an image for a model's new material,
+             * which the model's MTL brings in. */
+            LOGI("texture mods: %s is not a game texture; only a model's MTL "
+                 "can use it",
                  s_png[p].path);
             continue;
         }
@@ -328,12 +677,10 @@ static void build(const char *r2_path)
                    !tex_encode(&t, obj, (size_t)e.size + 4, rgba, texels)) {
             LOGW("texture mods: %s could not be converted; skipped", e.name);
         } else {
-            s_ov[s_nov].off = (uint64_t)e.off + t.texel_off;
-            s_ov[s_nov].len = (uint32_t)t.texel_bytes;
-            s_ov[s_nov].bytes = texels;
+            if (add_overlay((uint64_t)e.off + t.texel_off,
+                            (uint32_t)t.texel_bytes, texels))
+                done++;
             texels = NULL;
-            s_nov++;
-            done++;
             LOGI("texture mods: %s replaces %s (%ux%u, format %u, %u level(s))",
                  s_png[p].path, e.name, t.w, t.h, t.fmt, t.levels);
         }
@@ -342,6 +689,16 @@ static void build(const char *r2_path)
         free(rgba);
         free(texels);
     }
+    if (s_nnew) {
+        /* The header's entry count, so the game reads the new entries. */
+        uint8_t *cnt = (uint8_t *)malloc(4);
+        uint32_t c = count + s_nnew;
+        if (cnt) {
+            memcpy(cnt, &c, 4);
+            add_overlay(0x2c, 4, cnt);
+        }
+    }
+    s_dir = NULL;
     if (s_nov > 1)
         qsort(s_ov, s_nov, sizeof *s_ov, ov_cmp);
     free(dir);

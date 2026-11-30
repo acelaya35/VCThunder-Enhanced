@@ -281,8 +281,9 @@ static void test_model(void)
     memset(refs, 0, sizeof refs);
     w32(obj, END | (uint32_t)'G' << 24);
     w32(b + 4, 1);                      /* groups                           */
-    w32(b + 8, 1);                      /* materials                        */
+    w32(b + 8, 1);                      /* batches                          */
     w32(b + 12, 2);                     /* polygons                         */
+    w32(b + 16, 1);                     /* materials                        */
     w32(b + 20, 4);                     /* vertices                         */
     w32(b + 24, 4);                     /* UVs                              */
     w32(b + 40, GRP);
@@ -344,7 +345,7 @@ static void test_model(void)
         abuf_t o2 = { 0 }, m2 = { 0 };
         char why[160];
 
-        if (!model_from_obj(obj, sizeof obj, refs, 2, (char *)o.p, o.n - 1, &mb,
+        if (!model_from_obj(obj, sizeof obj, refs, 2, (char *)o.p, o.n - 1, NULL, 0, &mb,
                             why, sizeof why)) {
             CHECK(0, "unedited OBJ rebuilds: %s", why);
             return;
@@ -380,14 +381,15 @@ static void test_model(void)
         const uint8_t *nbase;
 
         if (!model_from_obj(obj, sizeof obj, refs, 2, blender, sizeof blender - 1,
-                            &mb, why, sizeof why)) {
+                            NULL, 0, &mb, why, sizeof why)) {
             CHECK(0, "Blender's OBJ rebuilds: %s", why);
             return;
         }
         nbase = mb.obj + 4;
         CHECK(rd32(nbase + 12) == 3 && rd32(nbase + 20) == 5,
               "3 faces over 5 vertices (%u, %u)", rd32(nbase + 12), rd32(nbase + 20));
-        CHECK(rd32(nbase + 16) == 1, "the new face joins the batch of its material");
+        CHECK(rd32(nbase + 8) == 1 && rd32(nbase + 16) == 1,
+              "the new face joins the batch of its material");
         /* The new vertex reaches the group's bounds: z -2 in the OBJ is +2. */
         CHECK(rdf(nbase + GRP + 12 + 8) > 0.5f, "group bounds grew (cz %g)",
               rdf(nbase + GRP + 12 + 8));
@@ -399,11 +401,48 @@ static void test_model(void)
         abuf_free(&o2);
         abuf_free(&m2);
     }
+    /* A material of Blender's own, given a texture by the caller. */
+    {
+        static const char added[] =
+            "o GBBTEST_AH0_group7\n"
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nv 0 0 -3\n"
+            "vt 0 0\nvt 1 0\nvt 0 1\nvt 1 1\n"
+            "usemtl m0_TBBTESTTX10\nf 1/1 2/2 3/3\nf 2/2 4/4 3/3\n"
+            "usemtl Material.001\nf 1/1 2/2 5/3\n";
+        model_newmat_t nm[2] = { { "Unused", "TNOTUSED_10" },
+                                 { "Material.001", "MBBX0000001" } };
+        model_built_t mb;
+        abuf_t o2 = { 0 }, m2 = { 0 };
+        char why[160], names2[4][R2_NAME_LEN + 1];
+
+        if (!model_from_obj(obj, sizeof obj, refs, 2, added, sizeof added - 1,
+                            nm, 2, &mb, why, sizeof why)) {
+            CHECK(0, "a new material builds: %s", why);
+            return;
+        }
+        CHECK(model_materials(mb.obj, mb.obj_n, mb.refs, mb.nref, names2, 4) == 2,
+              "two materials");
+        CHECK(!strcmp(names2[0], "TBBTESTTX10") && !strcmp(names2[1], "MBBX0000001"),
+              "the old texture follows its table, the new one is named (%s, %s)",
+              names2[0], names2[1]);
+        CHECK(rd32(mb.obj + 4 + 8) == 2, "a batch for the new material");
+        CHECK(model_to_obj(mb.obj, mb.obj_n, mb.refs, mb.nref, "GBBTEST_AH0",
+                           "t.mtl", mtl_tex_path_test, NULL, &o2, &m2), "converts back");
+        abuf_put(&o2, "", 1);
+        abuf_put(&m2, "", 1);
+        CHECK(strstr((char *)o2.p, "usemtl m1_MBBX0000001\n") &&
+              strstr((char *)m2.p, "map_Kd tex/MBBX0000001.png\n"),
+              "exported as the model's own material m1:\n%s", (char *)m2.p);
+        CHECK(!strstr((char *)mb.refs, "TNOTUSED"), "an unused material adds nothing");
+        model_built_free(&mb);
+        abuf_free(&o2);
+        abuf_free(&m2);
+    }
     {
         model_built_t mb;
         char why[160] = "";
         static const char bad[] = "v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl m5_X\nf 1 2 3\n";
-        CHECK(!model_from_obj(obj, sizeof obj, refs, 2, bad, sizeof bad - 1, &mb,
+        CHECK(!model_from_obj(obj, sizeof obj, refs, 2, bad, sizeof bad - 1, NULL, 0, &mb,
                               why, sizeof why) && strstr(why, "material"),
               "a material the model lacks is refused: %s", why);
     }
@@ -419,6 +458,50 @@ static void test_model(void)
     w32(b + 56, 0xfffffff0u);
     CHECK(model_materials(obj, sizeof obj, refs, 2, names, 4) < 0,
           "a table outside the object refused");
+}
+
+static void test_tex_build(void)
+{
+    static const struct { uint32_t w, h, a; uint32_t tw, th, fmt; } cases[] = {
+        { 300, 100, 255, 256, 64, TEX_ARGB_1555 },
+        { 64, 64, 0, 64, 64, TEX_ARGB_1555 },
+        { 10, 200, 128, 8, 64, TEX_ARGB_4444 },     /* 8:1 at most */
+        { 1, 1, 255, 1, 1, TEX_ARGB_1555 },
+    };
+    size_t c;
+
+    for (c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+        uint32_t w = cases[c].w, h = cases[c].h, tw, th, fmt, i;
+        uint8_t *rgba = (uint8_t *)malloc((size_t)w * h * 4), *back;
+        abuf_t o = { 0 };
+        tex_info_t t;
+
+        for (i = 0; i < w * h; i++) {
+            rgba[4 * i] = 200; rgba[4 * i + 1] = 100; rgba[4 * i + 2] = 50;
+            rgba[4 * i + 3] = (uint8_t)(i % 2 ? cases[c].a : 255);
+        }
+        CHECK(tex_build(rgba, w, h, &o, &tw, &th, &fmt), "tex_build %ux%u", w, h);
+        CHECK(tw == cases[c].tw && th == cases[c].th && fmt == cases[c].fmt,
+              "%ux%u -> %ux%u format %u", w, h, tw, th, fmt);
+        CHECK(o.n > 4 && o.p[3] == 'M' && (rd32(o.p) & 0xffffff) == o.n - 4,
+              "an M object of its own size");
+        CHECK(tex_parse(o.p, o.n, &t) && t.levels >= 1,
+              "it parses (%u levels)", t.levels);
+        {
+            uint32_t lw, lh;
+            tex_level_dims(&t, t.levels - 1, &lw, &lh);
+            CHECK((lw == 1 || lh == 1) && (t.levels == 1 || lw * lh > 1 ||
+                                           tw == th),
+                  "smallest level has a short side of 1 (%ux%u)", lw, lh);
+        }
+        back = (uint8_t *)malloc((size_t)t.w * t.h * 4);
+        CHECK(tex_decode(&t, o.p, o.n, back) && abs(back[0] - 200) < 9 &&
+              abs(back[1] - 100) < 9 && abs(back[2] - 50) < 9,
+              "colour survives (%u %u %u)", back[0], back[1], back[2]);
+        free(back);
+        free(rgba);
+        abuf_free(&o);
+    }
 }
 
 static void test_places(void)
@@ -511,6 +594,7 @@ int main(void)
     test_png();
     test_textures();
     test_model();
+    test_tex_build();
     test_places();
     test_sounds();
     printf("asset codec: %d passed, %d failed\n", s_pass, s_fail);

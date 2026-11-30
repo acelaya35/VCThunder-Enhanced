@@ -714,7 +714,7 @@ stays out of the repository.
 |---|---|---|
 | `sounds` | `true` | edited WAVs, of any rate, mono or stereo 16-bit, play in place of the sound whose key ends their name |
 | `textures` | `true` | edited PNGs, at the texture's size or a whole multiple of it, replace the HT.R2 texture of their name (Hydro Thunder) |
-| `models` | `true` | edited OBJs replace the HT.R2 model of their name (Hydro Thunder). Keep the exported material names (`m<k>_...`); a face in an unknown group joins the model's first |
+| `models` | `true` | edited OBJs replace the HT.R2 model of their name (Hydro Thunder). Keep the exported material names (`m<k>_...`); any other material takes the PNG its MTL `map_Kd` names: a game texture's own name reuses it, any other image becomes a new texture (power-of-two, at most 256, no more than 8:1). A face in an unknown group joins the model's first |
 
 ### `[diagnostics]`
 

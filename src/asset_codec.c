@@ -1166,6 +1166,8 @@ int png_read(const uint8_t *png, size_t n, uint8_t **rgba, uint32_t *w,
 
 /* ---- models ------------------------------------------------------------- */
 #define G_HDR_WORDS   17u
+#define G_NBATCH      2                 /* header words: batches,           */
+#define G_NMAT        4                 /* and materials                    */
 #define G_GROUP_SIZE  196u
 #define G_BATCH_SIZE  12u
 #define G_POLY_SIZE   48u
@@ -1191,8 +1193,8 @@ static int g_open(const uint8_t *obj, size_t n, gmodel_t *m)
     for (i = 0; i < G_HDR_WORDS; i++)
         m->w[i] = rd32(m->b + 4u * i);
     /* Every table inside the object. */
-    return m->w[2] < 4096u &&
-           (uint64_t)m->w[13] + (uint64_t)m->w[2] * G_MAT_SIZE <= m->n &&
+    return m->w[G_NMAT] < 4096u &&
+           (uint64_t)m->w[13] + (uint64_t)m->w[G_NMAT] * G_MAT_SIZE <= m->n &&
            (uint64_t)m->w[14] + (uint64_t)m->w[5] * G_VERT_SIZE <= m->n &&
            /* A model with no UVs leaves the table's offset unset. */
            (!m->w[6] ||
@@ -1207,9 +1209,9 @@ int model_materials(const uint8_t *obj, size_t n, const uint8_t *refs,
     gmodel_t m;
     uint32_t r, k;
 
-    if (!g_open(obj, n, &m) || (int)m.w[2] > max_names)
+    if (!g_open(obj, n, &m) || (int)m.w[G_NMAT] > max_names)
         return -1;
-    for (k = 0; k < m.w[2]; k++)
+    for (k = 0; k < m.w[G_NMAT]; k++)
         names[k][0] = '\0';
     for (r = 0; r < nref; r++) {
         const uint8_t *ref = refs + (size_t)r * R2_REF_SIZE;
@@ -1218,7 +1220,7 @@ int model_materials(const uint8_t *obj, size_t n, const uint8_t *refs,
         if (!ref[0] || at < m.w[13] + G_MAT_TEX)
             continue;
         k = (at - m.w[13] - G_MAT_TEX) / G_MAT_SIZE;
-        if (k >= m.w[2] || m.w[13] + k * G_MAT_SIZE + G_MAT_TEX != at)
+        if (k >= m.w[G_NMAT] || m.w[13] + k * G_MAT_SIZE + G_MAT_TEX != at)
             continue;
         for (i = 0; i < R2_NAME_LEN && ref[i]; i++) {
             uint8_t c = ref[i];
@@ -1227,7 +1229,7 @@ int model_materials(const uint8_t *obj, size_t n, const uint8_t *refs,
         }
         names[k][i] = '\0';
     }
-    return (int)m.w[2];
+    return (int)m.w[G_NMAT];
 }
 
 int model_to_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
@@ -1512,7 +1514,8 @@ static int obj_index(const char *tok, size_t count, int *out)
 }
 
 static int obj_parse(const char *text, size_t n, const gmodel_t *m, obj_t *o,
-                     char *whyb, size_t whysz)
+                     const model_newmat_t *extra, unsigned nextra,
+                     int *extra_at, unsigned *nused, char *whyb, size_t whysz)
 {
     const char *p = text, *end = text + n;
     int group = 0, mat = -1, line_no = 0;
@@ -1567,12 +1570,29 @@ static int obj_parse(const char *text, size_t n, const gmodel_t *m, obj_t *o,
             if (id < 0 && s[0] == 'g')
                 group = 0;
         } else if (!strncmp(s, "usemtl ", 7)) {
-            mat = name_material(s + 7);
-            if (mat < 0 || (uint32_t)mat >= m->w[2]) {
-                snprintf(whyb, whysz, "line %d: material '%.40s' is not one of "
-                         "this model's m0_..m%u_", line_no, s + 7, m->w[2] - 1);
+            char *nm = s + 7;
+            unsigned j;
+
+            while (*nm == ' ')
+                nm++;
+            nm[strcspn(nm, " ")] = '\0';
+            mat = name_material(nm);
+            if (mat >= 0 && (uint32_t)mat < m->w[G_NMAT])
+                continue;
+            /* A material of the editor's: one the caller found a texture
+             * for, numbered after the model's own as first used. */
+            for (j = 0; j < nextra; j++)
+                if (!strcmp(extra[j].mtl, nm))
+                    break;
+            if (j == nextra) {
+                snprintf(whyb, whysz, "line %d: material '%.40s' is neither one "
+                         "of this model's m0_..m%u_ nor one with a texture",
+                         line_no, nm, m->w[G_NMAT] - 1);
                 return 0;
             }
+            if (extra_at[j] < 0)
+                extra_at[j] = (int)(*nused)++;
+            mat = (int)m->w[G_NMAT] + extra_at[j];
         } else if (s[0] == 'f' && s[1] == ' ') {
             int cv[64], ct[64], k = 0, i;
             char *tok = strtok(s + 2, " ");
@@ -1752,8 +1772,11 @@ void model_built_free(model_built_t *b)
 
 int model_from_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
                    uint32_t nref, const char *text, size_t text_n,
+                   const model_newmat_t *extra, unsigned nextra,
                    model_built_t *out, char *whyb, size_t whysz)
 {
+    int extra_at[64];
+    unsigned nused = 0, nmat, tmpl_mat = 0;
     gmodel_t m;
     obj_t o;
     opoly_t *op = NULL;
@@ -1764,7 +1787,7 @@ int model_from_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
     int32_t *uvmap = NULL;              /* per (tri corner): new uv index   */
     uint32_t *mat_first = NULL, *mat_count = NULL;
     uint32_t g, nbatch_orig = 0, uv_total = 0, k;
-    size_t base_old, at_batch, at_poly, at_vert, at_uv, base_new;
+    size_t base_old, at_mat, at_batch, at_poly, at_vert, at_uv, base_new;
     uint8_t *nb_obj = NULL, *b;
     int ok = 0;
 
@@ -1777,10 +1800,24 @@ int model_from_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
         snprintf(whyb, whysz, "the original model's header is short");
         return 0;
     }
-    if (!obj_parse(text, text_n, &m, &o, whyb, whysz)) {
+    if (nextra > 64) {
+        snprintf(whyb, whysz, "more than 64 new materials");
+        return 0;
+    }
+    for (i = 0; i < nextra; i++)
+        extra_at[i] = -1;
+    if (!obj_parse(text, text_n, &m, &o, extra, nextra, extra_at, &nused,
+                   whyb, whysz)) {
         obj_free(&o);
         return 0;
     }
+    nmat = m.w[G_NMAT] + nused;
+    /* A new material copies the model's first textured one. */
+    for (k = 0; k < m.w[G_NMAT]; k++)
+        if (rd32(m.b + m.w[13] + k * G_MAT_SIZE + 4)) {
+            tmpl_mat = k;
+            break;
+        }
     if (o.nv > 65535 || o.nt > 65535) {
         snprintf(whyb, whysz, "more than 65535 vertices or UVs");
         goto done;
@@ -1798,7 +1835,7 @@ int model_from_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
             uint32_t np = rd32(ba), pp = rd32(ba + 4), mp = rd32(ba + 8), q;
 
             if ((uint64_t)pp + (uint64_t)np * G_POLY_SIZE > m.n || mp < m.w[13] ||
-                (mp - m.w[13]) / G_MAT_SIZE >= m.w[2])
+                (mp - m.w[13]) / G_MAT_SIZE >= m.w[G_NMAT])
                 goto broken;
             for (q = 0; q < np; q++) {
                 const uint8_t *pr = m.b + pp + q * G_POLY_SIZE;
@@ -1941,16 +1978,17 @@ int model_from_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
     /* UVs: one block per material, as the game scales each material's
      * range by its texture's size once, at load. */
     uvmap = (int32_t *)malloc(o.nf * 3 * sizeof *uvmap);
-    mat_first = (uint32_t *)calloc(m.w[2], sizeof *mat_first);
-    mat_count = (uint32_t *)calloc(m.w[2], sizeof *mat_count);
+    mat_first = (uint32_t *)calloc(nmat, sizeof *mat_first);
+    mat_count = (uint32_t *)calloc(nmat, sizeof *mat_count);
     if (!uvmap || !mat_first || !mat_count)
         goto oom;
     {
         int32_t *seen = (int32_t *)malloc((o.nt + 1) * sizeof *seen);
         if (!seen)
             goto oom;
-        for (k = 0; k < m.w[2]; k++) {
-            uint32_t had = rd32(m.b + m.w[13] + k * G_MAT_SIZE + 4);
+        for (k = 0; k < nmat; k++) {
+            uint32_t had = k < m.w[G_NMAT] ? rd32(m.b + m.w[13] + k * G_MAT_SIZE + 4)
+                                          : 1;
             mat_first[k] = uv_total;
             for (i = 0; i <= o.nt; i++)
                 seen[i] = -1;
@@ -1981,7 +2019,9 @@ int model_from_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
 
     /* The new object: the old one, then the four tables. */
     base_old = (m.n + 3) & ~(size_t)3;
-    at_batch = base_old;
+    /* New materials need the table longer, so it moves to the end too. */
+    at_mat = nused ? base_old : m.w[13];
+    at_batch = nused ? base_old + (size_t)nmat * G_MAT_SIZE : base_old;
     at_poly = at_batch + nnb * G_BATCH_SIZE;
     at_vert = at_poly + o.nf * G_POLY_SIZE;
     at_uv = at_vert + o.nv * G_VERT_SIZE;
@@ -1996,6 +2036,16 @@ int model_from_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
     memcpy(nb_obj, obj, 4 + m.n);
     wr32(nb_obj, (uint32_t)base_new | (uint32_t)obj[3] << 24);
     b = nb_obj + 4;
+    if (nused) {
+        memcpy(b + at_mat, m.b + m.w[13], (size_t)m.w[G_NMAT] * G_MAT_SIZE);
+        for (k = m.w[G_NMAT]; k < nmat; k++) {
+            uint8_t *mr = b + at_mat + (size_t)k * G_MAT_SIZE;
+            memcpy(mr, m.b + m.w[13] + tmpl_mat * G_MAT_SIZE, G_MAT_SIZE);
+            wr32(mr + G_MAT_TEX, 0);    /* the reference fills it in        */
+            if (!rd32(mr + 4))
+                wr32(mr + 4, 1);        /* textured: has a UV range         */
+        }
+    }
 
     /* Vertices: game z, and the original's tail where one is there. */
     for (i = 0; i < o.nv; i++) {
@@ -2033,8 +2083,8 @@ int model_from_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
             }
         }
     }
-    for (k = 0; k < m.w[2]; k++) {
-        uint8_t *mr = b + m.w[13] + k * G_MAT_SIZE;
+    for (k = 0; k < nmat; k++) {
+        uint8_t *mr = b + at_mat + k * G_MAT_SIZE;
         if (rd32(mr + 4)) {
             wr16(mr + 2, mat_first[k]);
             wr32(mr + 4, mat_count[k]);
@@ -2143,7 +2193,7 @@ int model_from_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
                 ba = b + at_batch + (at + cnt) * G_BATCH_SIZE;
                 wr32(ba, (uint32_t)nb[j].count);
                 wr32(ba + 4, (uint32_t)(at_poly + nb[j].first * G_POLY_SIZE));
-                wr32(ba + 8, m.w[13] + (uint32_t)nb[j].mat * G_MAT_SIZE);
+                wr32(ba + 8, (uint32_t)(at_mat + (size_t)nb[j].mat * G_MAT_SIZE));
                 for (i = nb[j].first; i < nb[j].first + nb[j].count; i++) {
                     int c;
                     for (c = 0; c < 3; c++) {
@@ -2166,16 +2216,18 @@ int model_from_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
     }
     /* The header's counts and tables. */
     wr32(b + 3 * 4, (uint32_t)o.nf);
-    wr32(b + 4 * 4, (uint32_t)nnb);
+    wr32(b + G_NBATCH * 4, (uint32_t)nnb);
     wr32(b + 5 * 4, (uint32_t)o.nv);
     wr32(b + 6 * 4, uv_total);
     wr32(b + 11 * 4, (uint32_t)at_batch);
     wr32(b + 12 * 4, (uint32_t)at_poly);
     wr32(b + 14 * 4, (uint32_t)at_vert);
     wr32(b + 15 * 4, (uint32_t)at_uv);
+    wr32(b + 13 * 4, (uint32_t)at_mat);
+    wr32(b + G_NMAT * 4, nmat);
 
     /* References: the old batch table's fixups go, the new one's come. */
-    out->refs = (uint8_t *)calloc(nref + 2 * nnb + 1, R2_REF_SIZE);
+    out->refs = (uint8_t *)calloc(nref + 2 * nnb + nused + 1, R2_REF_SIZE);
     if (!out->refs)
         goto oom;
     {
@@ -2191,15 +2243,30 @@ int model_from_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
             if (!ref[0] && pat >= m.w[11] &&
                 pat < m.w[11] + nbatch_orig * G_BATCH_SIZE)
                 continue;
-            memcpy(out->refs + (w++) * R2_REF_SIZE, ref, R2_REF_SIZE);
+            memcpy(out->refs + w * R2_REF_SIZE, ref, R2_REF_SIZE);
+            /* Into a material table that moved: the same place in it. */
+            if (pat >= m.w[13] && pat < m.w[13] + m.w[G_NMAT] * G_MAT_SIZE)
+                wr32(out->refs + w * R2_REF_SIZE + 12,
+                     (uint32_t)(pat - m.w[13] + at_mat));
+            w++;
+        }
+        for (j = 0; j < nextra; j++) {
+            uint8_t *ref;
+            if (extra_at[j] < 0)
+                continue;
+            ref = out->refs + (w++) * R2_REF_SIZE;
+            memcpy(ref, extra[j].tex, strnlen(extra[j].tex, R2_NAME_LEN));
+            wr32(ref + 12, (uint32_t)(at_mat + (size_t)(m.w[G_NMAT] + (unsigned)extra_at[j]) *
+                                      G_MAT_SIZE + G_MAT_TEX));
         }
         out->nref = w;
     }
     out->obj = nb_obj;
     out->obj_n = 4 + base_new;
     nb_obj = NULL;
-    snprintf(whyb, whysz, "%u faces, %u vertices, %u UVs in %u batches",
-             (unsigned)o.nf, (unsigned)o.nv, uv_total, (unsigned)nnb);
+    snprintf(whyb, whysz, "%u faces, %u vertices, %u UVs in %u batches, %u "
+             "new material(s)", (unsigned)o.nf, (unsigned)o.nv, uv_total,
+             (unsigned)nnb, nused);
     ok = 1;
     goto done;
 broken:
@@ -2221,4 +2288,102 @@ done:
     free(mat_count);
     obj_free(&o);
     return ok;
+}
+
+/* ---- a new texture ------------------------------------------------------ */
+static uint32_t pow2_floor(uint32_t v)
+{
+    uint32_t p = 1;
+    while (p * 2 <= v)
+        p *= 2;
+    return p;
+}
+
+int tex_build(const uint8_t *rgba, uint32_t w, uint32_t h, abuf_t *out,
+              uint32_t *ow, uint32_t *oh, uint32_t *ofmt)
+{
+    uint32_t tw, th, l, x, y, fmt, lod_large, aspect, ratio;
+    int alpha = 0, partial = 0;
+    uint8_t *img, hdr[0x28];
+    size_t i;
+    int ok;
+
+    if (!w || !h)
+        return 0;
+    tw = pow2_floor(w < 256 ? w : 256);
+    th = pow2_floor(h < 256 ? h : 256);
+    if (tw > th * 8) tw = th * 8;
+    if (th > tw * 8) th = tw * 8;
+    /* Area average of the source into tw x th. */
+    img = (uint8_t *)malloc((size_t)tw * th * 4);
+    if (!img)
+        return 0;
+    for (y = 0; y < th; y++)
+        for (x = 0; x < tw; x++) {
+            uint32_t x0 = x * w / tw, x1 = (x + 1) * w / tw;
+            uint32_t y0 = y * h / th, y1 = (y + 1) * h / th, c, sx, sy, n;
+            uint32_t sum[4] = { 0, 0, 0, 0 };
+            if (x1 <= x0) x1 = x0 + 1;
+            if (y1 <= y0) y1 = y0 + 1;
+            n = (x1 - x0) * (y1 - y0);
+            for (sy = y0; sy < y1; sy++)
+                for (sx = x0; sx < x1; sx++)
+                    for (c = 0; c < 4; c++)
+                        sum[c] += rgba[4 * ((size_t)sy * w + sx) + c];
+            for (c = 0; c < 4; c++)
+                img[4 * ((size_t)y * tw + x) + c] = (uint8_t)((sum[c] + n / 2) / n);
+        }
+    for (i = 0; i < (size_t)tw * th; i++) {
+        uint8_t a = img[4 * i + 3];
+        if (a != 255) alpha = 1;
+        if (a != 0 && a != 255) partial = 1;
+    }
+    /* As the game's own mipmapped textures are, every one of them: ARGB
+     * 1555, or 4444 for soft alpha. (It never uses 565.) */
+    (void)alpha;
+    fmt = partial ? TEX_ARGB_4444 : TEX_ARGB_1555;
+    ratio = tw >= th ? tw / th : th / tw;
+    for (l = 0; (1u << l) < ratio; l++) ;
+    aspect = tw >= th ? 3 - l : 3 + l;
+    for (l = 0; (256u >> l) > (tw > th ? tw : th); l++) ;
+    lod_large = l;
+    memset(hdr, 0, sizeof hdr);
+    wr32(hdr + 0x0c, 2);                /* as every mipmapped texture has   */
+    wr32(hdr + 0x10, fmt);
+    wr32(hdr + 0x14, tw);
+    wr32(hdr + 0x18, th);
+    wr32(hdr + 0x1c, lod_large);
+    /* Down to the level whose short side is 1, as the game's stop. */
+    wr32(hdr + 0x20, 8 - (aspect < 3 ? 3 - aspect : aspect - 3));
+    wr32(hdr + 0x24, aspect);
+    {
+        /* The object: header, then every level, sized by its own parse. */
+        tex_info_t t;
+        uint8_t big[0x28];
+        size_t total;
+        uint8_t *full;
+
+        memcpy(big, hdr, sizeof big);
+        if (!tex_parse(big, (size_t)-1, &t)) {
+            free(img);
+            return 0;
+        }
+        total = t.texel_off + t.texel_bytes;
+        full = (uint8_t *)calloc(1, total);
+        if (!full) {
+            free(img);
+            return 0;
+        }
+        memcpy(full, hdr, sizeof hdr);
+        wr32(full, (uint32_t)(total - 4) | (uint32_t)'M' << 24);
+        ok = tex_encode(&t, full, total, img, full + t.texel_off);
+        if (ok)
+            abuf_put(out, full, total);
+        free(full);
+    }
+    free(img);
+    *ow = tw;
+    *oh = th;
+    *ofmt = fmt;
+    return ok && !out->oom;
 }

@@ -19,8 +19,8 @@
  *              height, +0x18 large LOD, +0x1c small LOD, +0x20 aspect, then
  *              a 1024-byte palette for P_8/AP_88, then every LOD's texels
  *              from the largest down.
- *   model      G objects. Base u32 words: [1] groups, [2] materials,
- *              [3] polygons, [5] vertices, [6] UVs, [10] group table,
+ *   model      G objects. Base u32 words: [1] groups, [2] batches,
+ *              [3] polygons, [4] materials, [5] vertices, [6] UVs, [10] group table,
  *              [12] polygons, [13] materials, [14] vertices, [15] UVs.
  *              Groups are 196 bytes (id, batch count, batch table); a batch
  *              is 12 bytes (polygon count, first polygon, material); a
@@ -114,6 +114,14 @@ int    tex_decode(const tex_info_t *t, const uint8_t *obj, size_t n,
 int    tex_encode(const tex_info_t *t, const uint8_t *obj, size_t n,
                   const uint8_t *rgba, uint8_t *texels);
 
+/* A new mipmapped ('M') texture object from RGBA8 of any size: the largest
+ * power of two in each direction up to 256, no more than 8:1, area
+ * averaged; ARGB 1555, or 4444 for soft alpha, as the game's own are,
+ * mipmapped down to a short side of 1. The whole object, header included,
+ * is appended to out. */
+int tex_build(const uint8_t *rgba, uint32_t w, uint32_t h, abuf_t *out,
+              uint32_t *ow, uint32_t *oh, uint32_t *ofmt);
+
 /* ---- PNG ---------------------------------------------------------------- */
 /* RGBA8 in, a PNG out (deflate with fixed codes). */
 int png_write(abuf_t *out, const uint8_t *rgba, uint32_t w, uint32_t h);
@@ -150,8 +158,17 @@ typedef struct {
     uint32_t nref;
 } model_built_t;
 
+/* A material the model did not have: the OBJ's usemtl name, and the HT.R2
+ * texture it shows (one of the game's, or one the caller adds). It copies
+ * the model's first textured material. */
+typedef struct {
+    const char *mtl;
+    char        tex[R2_NAME_LEN + 1];
+} model_newmat_t;
+
 int  model_from_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
                     uint32_t nref, const char *text, size_t text_n,
+                    const model_newmat_t *extra, unsigned nextra,
                     model_built_t *out, char *why, size_t whysz);
 void model_built_free(model_built_t *b);
 
