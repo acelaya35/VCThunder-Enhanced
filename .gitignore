@@ -17,6 +17,11 @@
 /archive/
 
 __pycache__/
+
+# What a mod dump extracts from the user's own games, and their edits of it,
+# under mods/<title>/ wherever the pack runs: game material, so never
+# committed. Not anchored, because a pack is not always run from run/.
+mods/
 *.pyc
 
 # Belt and braces. This repository has no reason to contain a binary, a game
