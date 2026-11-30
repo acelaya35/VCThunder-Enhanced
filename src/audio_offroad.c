@@ -308,10 +308,10 @@ static int __cdecl or_Allocate(const or_attr_t *initial)
             v->g_frames = initial->frames;
             v->g_rate = v->g_rate0 = initial->rate_hz;
             v->g_loop = initial->loop_point;
-            v->mod_rate = m->rate;
+            v->mod_rate = sound_mod_rate(m, initial->rate_hz);
             v->attr.pcm_addr = (uint32_t)(uintptr_t)m->pcm;
             v->attr.frames = m->frames;
-            v->attr.rate_hz = m->rate;
+            v->attr.rate_hz = v->mod_rate;
             v->attr.loop_point = mod_pos(v, initial->loop_point);
         }
     }

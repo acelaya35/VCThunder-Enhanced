@@ -696,7 +696,7 @@ static void __cdecl av_Play(uint32_t voice, const int16_t *pcm, uint32_t rate,
         if (m) {
             pcm = m->pcm;
             bytes = m->frames * 2u;
-            rate = m->rate;
+            rate = sound_mod_rate(m, rate);
         }
     }
     EnterCriticalSection(&s_voice_cs);

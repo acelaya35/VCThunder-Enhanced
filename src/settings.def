@@ -526,13 +526,13 @@ SETTING("mods", "textures",
         STORE(VCT_STORE_BOOL, mod_textures, "true", NULL, 0, 0),
         SHOW(PAGE_FILES, "Use replacement textures", ST_BOOL,
              SF_ADVANCED | SF_UNSHIPPED, WARNING_NONE,
-             "Hydro Thunder textures in the mods folder that were edited "
+             "Textures (Hydro and Offroad) in the mods folder that were edited "
              "since `extract` wrote them replace the game's own."))
 SETTING("mods", "models",
         STORE(VCT_STORE_BOOL, mod_models, "true", NULL, 0, 0),
         SHOW(PAGE_FILES, "Use replacement models", ST_BOOL,
              SF_ADVANCED | SF_UNSHIPPED, WARNING_NONE,
-             "Hydro Thunder models (OBJ) in the mods folder that were edited "
+             "Models (OBJ, Hydro and Offroad) in the mods folder that were edited "
              "since `extract` wrote them replace the game's own."))
 SETTING("diagnostics", "log_file",
         STORE(VCT_STORE_STR, log_file, "vcthunder.log", NULL, 0, 0),

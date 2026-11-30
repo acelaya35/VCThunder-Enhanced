@@ -702,19 +702,22 @@ shift_up   = 6    ; R1
 
 ### `[mods]`
 
-`VCThunder.exe extract` writes Hydro Thunder's textures (PNG), models (OBJ
-and MTL) and sounds (WAV, at the rate the game plays them) from your imported
-game into `<mods_dir>\hydro\`, filed by track and boat, with a
-`manifest.txt` of what it wrote. Edit a file there and it replaces the game's
-own; files still as exported are skipped. It never overwrites a file already
-there unless given `--force`. The export is your own copy of the game: it
-stays out of the repository.
+`VCThunder.exe extract [hydro|offroad]` (or Export game assets on the
+launcher's Files page) writes the textures (PNG), models (OBJ and MTL) and
+sounds (WAV, at the rate the game plays them) of Hydro Thunder and Offroad
+Thunder, as imported, into `<mods_dir>\<game>\`, filed by track, boat and
+truck, with a `manifest.txt` of what it wrote. Edit a file there and it
+replaces the game's own; files still as exported are skipped. It never
+overwrites a file already there unless given `--force`. The export is your
+own copy of the game: it stays out of the repository. An Offroad sound whose
+rate no sample record gives is written at 22050 Hz with `_unknownrate_` in
+its name, and plays at the game's own pitch, scaled by its rate over 22050.
 
 | key | default | |
 |---|---|---|
 | `sounds` | `true` | edited WAVs, of any rate, mono or stereo 16-bit, play in place of the sound whose key ends their name |
-| `textures` | `true` | edited PNGs, at the texture's size or a whole multiple of it, replace the HT.R2 texture of their name (Hydro Thunder). At 2, 4 or 8 times the size (up to 2048), the GPU renderer draws the full picture; the game itself, and the CPU renderer, get it averaged down |
-| `models` | `true` | edited OBJs replace the HT.R2 model of their name (Hydro Thunder). Keep the exported material names (`m<k>_...`); any other material takes the PNG its MTL `map_Kd` names: a game texture's own name reuses it, any other image becomes a new texture (power-of-two, at most 256, no more than 8:1). A face in an unknown group joins the model's first |
+| `textures` | `true` | edited PNGs, at the texture's size or a whole multiple of it, replace the HT.R2 or GD3.R2 texture of their name. At 2, 4 or 8 times the size (up to 2048), the GPU renderer draws the full picture; the game itself, and the CPU renderer, get it averaged down |
+| `models` | `true` | edited OBJs replace the HT.R2 or GD3.R2 model of their name. Keep the exported material names (`m<k>_...`); any other material takes the PNG its MTL `map_Kd` names: a game texture's own name reuses it, any other image becomes a new texture (power-of-two, at most 256, no more than 8:1). A face in an unknown group joins the model's first |
 
 ### `[diagnostics]`
 

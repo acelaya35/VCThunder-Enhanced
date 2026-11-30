@@ -213,6 +213,9 @@ static int visit(void *ctx, const char *path, const char *name)
     (void)ctx;
     if (!parse_name(name, &m.hash) || !load_wav(path, &m.snd))
         return 0;
+    /* Exported at a guessed rate (asset_extract.c): its pitch is relative
+     * to that, and it plays at the game's own rate scaled by it. */
+    m.snd.rel = strstr(name, "_unknownrate_") ? 22050u : 0u;
     if (s_nmods == s_cap) {
         unsigned nc = s_cap ? s_cap * 2u : 64u;
         sm_mod_t *g = (sm_mod_t *)realloc(s_mods, nc * sizeof *g);
@@ -252,6 +255,13 @@ void sound_mods_install(void)
     s_on = s_nmods != 0;
     LOGI("sound mods: %u replacement(s) under %s (%u exported sound(s) "
          "unedited)", s_nmods, s_dir, unedited);
+}
+
+uint32_t sound_mod_rate(const sound_mod_t *m, uint32_t game_rate)
+{
+    if (!m->rel)
+        return m->rate;
+    return (uint32_t)((uint64_t)game_rate * m->rate / m->rel);
 }
 
 const sound_mod_t *sound_mod_find(const int16_t *pcm, uint32_t bytes,

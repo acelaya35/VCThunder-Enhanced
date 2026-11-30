@@ -546,6 +546,42 @@ static void test_places(void)
     }
 }
 
+static void test_offroad(void)
+{
+    static const struct { const char *name, *cat, *grp; } r2[] = {
+        { "GVVKODIAKP0", "trucks", "Kodiak (unlisted)" },
+        { "GVVHUMMERH0", "trucks", "Thrasher" },
+        { "GVC_RALL1P0", "trucks", "Stinger" },
+        { "GVV_NINFL1P", "trucks", "Nitro Ninja" },
+        { "GVVNEWRAVP0", "trucks", "Hyena" },
+        { "TVX_FLAG_10", "trucks", "Common" },
+        { "HJTCNNBALH0", "tracks", "Alpine Air" },
+        { "MATSTCAGE10", "tracks", "Cliffhanger" },
+        { "T_WDRPC_A20", "shared", "Common" },
+        { "TW_NOAI_A10", "menus", "Menus" },
+    };
+    /* Two records as the game's D objects hold them. */
+    static const uint8_t rec[] =
+        "BEGIN_RECORD\0\0NO_KEY\0SAMPLE_FULL_PATH\0\0C:\\snd\\sthrashpit-.raw\0"
+        "SAMPLE_SIZE\0\2\x10\x00\x00\x00SAMPLE_RATE\0\2\x22\x56\x00\x00"
+        "BEGIN_RECORD\0\0NO_KEY\0SAMPLE_FULL_PATH\0\0D:/x/s_harley1--long.raw\0"
+        "SAMPLE_RATE\0\2\x09\x3d\x00\x00";
+    sample_info_t si[4];
+    size_t i;
+
+    for (i = 0; i < sizeof r2 / sizeof r2[0]; i++) {
+        asset_place_t p;
+        asset_place_offroad(r2[i].name, &p);
+        CHECK(!strcmp(p.category, r2[i].cat) && !strcmp(p.group, r2[i].grp),
+              "%s -> %s/%s", r2[i].name, p.category, p.group);
+    }
+    CHECK(tagrec_samples(rec, sizeof rec - 1, si, 4) == 2, "two sample records");
+    CHECK(!strcmp(si[0].stem, "STHRASHPIT-") && si[0].size == 16 &&
+          si[0].rate == 22050, "first: %s %u %u", si[0].stem, si[0].size, si[0].rate);
+    CHECK(!strcmp(si[1].stem, "S_HARLEY1--") && si[1].rate == 15625,
+          "second: %s %u (cut to 11)", si[1].stem, si[1].rate);
+}
+
 static void test_sounds(void)
 {
     uint8_t bank[16 + 8 + 6 + 10];
@@ -597,6 +633,7 @@ int main(void)
     test_model();
     test_tex_build();
     test_places();
+    test_offroad();
     test_sounds();
     printf("asset codec: %d passed, %d failed\n", s_pass, s_fail);
     return s_fail != 0;

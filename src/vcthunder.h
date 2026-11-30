@@ -715,7 +715,10 @@ unsigned mods_walk(const char *root, const char *ext,
                    unsigned *unedited);
 /* sound_mods.c: [mods] sounds. A replacement for 16-bit mono PCM, found by
  * its content, or NULL. Call after any held-thread check, from any thread. */
-typedef struct { const int16_t *pcm; uint32_t frames, rate; } sound_mod_t;
+/* rel: the rate the WAV was exported at when the game's own was unknown;
+ * then it plays at the game's rate times rate / rel. 0: at rate. */
+typedef struct { const int16_t *pcm; uint32_t frames, rate, rel; } sound_mod_t;
+uint32_t sound_mod_rate(const sound_mod_t *m, uint32_t game_rate);
 void sound_mods_install(void);
 const sound_mod_t *sound_mod_find(const int16_t *pcm, uint32_t bytes,
                                   uint32_t rate);
@@ -725,8 +728,8 @@ int  asset_extract_is_command(int argc, char **argv);
 int  asset_extract_cli(int argc, char **argv, const char *data_dir,
                        const char *mods_dir);
 int  asset_extract_run(const char *data_dir, const char *mods_dir, int force,
-                       volatile LONG *percent, char *summary,
-                       size_t summary_sz);
+                       const char *only, volatile LONG *percent,
+                       char *summary, size_t summary_sz);
 /* tex_mods.c: [mods] textures and models, Hydro's edits given to the game
  * as it reads HT.R2. win32_bind.c passes the game's opens, reads and
  * closes through here; any thread. */
@@ -928,8 +931,8 @@ typedef struct {
     char save_dir[MAX_PATH];
     char mods_dir[MAX_PATH]; /* mods/<title>/: the export and its edits     */
     int  mod_sounds;         /* [mods] sounds: play edited sounds found there */
-    int  mod_textures;       /* [mods] textures: use edited textures (Hydro) */
-    int  mod_models;         /* [mods] models: use edited models (Hydro)    */
+    int  mod_textures;       /* [mods] textures: use edited textures        */
+    int  mod_models;         /* [mods] models: use edited models            */
     char log_file[MAX_PATH];
     log_level_t log_level;
     unsigned cpu_hz;      /* synthetic CPU rate the game is told it has */

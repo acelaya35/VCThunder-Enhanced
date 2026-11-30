@@ -3199,10 +3199,10 @@ static int play_index(int id)
 
 /* Files & Logging: where a game comes from, above the folder it goes to. */
 static const char k_extract_note[] =
-    "Export writes Hydro Thunder's textures (PNG), models (OBJ) and sounds "
-    "(WAV) from your imported game into the mods folder, filed by track and "
-    "boat. Edit a file there and it replaces the game's own; files are never "
-    "overwritten by a later export.";
+    "Export writes the textures (PNG), models (OBJ) and sounds (WAV) of Hydro "
+    "Thunder and Offroad Thunder, as imported, into the mods folder, filed by "
+    "track, boat and truck. Edit a file there and it replaces the game's own; "
+    "files are never overwritten by a later export.";
 
 static const char k_import_note[] =
     "VCThunder plays your own copy of each game. Choose its MAME CHD: the "
@@ -3230,13 +3230,13 @@ static struct {
     HANDLE thread;
     volatile LONG percent, finished;
     char data_dir[MAX_PATH], mods_dir[MAX_PATH];
-    char summary[MAX_PATH + 256];
+    char summary[1024];
 } s_extract;
 
 static DWORD WINAPI extract_main(LPVOID unused)
 {
     (void)unused;
-    asset_extract_run(s_extract.data_dir, s_extract.mods_dir, 0,
+    asset_extract_run(s_extract.data_dir, s_extract.mods_dir, 0, NULL,
                       &s_extract.percent, s_extract.summary,
                       sizeof s_extract.summary);
     InterlockedExchange(&s_extract.finished, 1);
@@ -3262,7 +3262,7 @@ static void extract_start(void)
     }
     SetTimer(s_window, EXTRACT_TIMER, 200, NULL);
     EnableWindow(GetDlgItem(s_page, IDC_EXTRACT), FALSE);
-    set_status("Exporting Hydro Thunder's textures, models and sounds...");
+    set_status("Exporting the games' textures, models and sounds...");
 }
 
 static void extract_tick(void)
@@ -3283,7 +3283,7 @@ static void extract_tick(void)
     CloseHandle(s_extract.thread);
     s_extract.thread = NULL;
     if (b) {
-        SetWindowTextA(b, "Export Hydro assets");
+        SetWindowTextA(b, "Export game assets");
         EnableWindow(b, TRUE);
     }
     set_status(s_extract.summary);
@@ -3325,7 +3325,7 @@ static void render_files_panel(void)
         make_control(0, "STATIC", k_extract_note, SS_LEFT, 20, ey, width - 40,
                      en, s_page, 0);
         button = make_control(0, "BUTTON", s_extract.thread ? "Exporting..." :
-                              "Export Hydro assets", BS_PUSHBUTTON | WS_TABSTOP,
+                              "Export game assets", BS_PUSHBUTTON | WS_TABSTOP,
                               20, ey + en + 8, min(240, width - 40), CTRL_H,
                               s_page, IDC_EXTRACT);
         EnableWindow(button, !s_extract.thread);

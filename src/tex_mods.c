@@ -47,6 +47,7 @@ typedef struct {
 } tm_overlay_t;
 
 static CRITICAL_SECTION s_cs;
+static const char  *s_r2_name;          /* HT.R2 or GD3.R2                  */
 static int          s_ready;            /* install ran                      */
 static int          s_built;            /* overlays made (or tried)         */
 static tm_png_t    *s_png;
@@ -90,7 +91,12 @@ void tex_mods_install(void)
 
     InitializeCriticalSection(&s_cs);
     s_ready = 1;
-    if ((!g_cfg.mod_textures && !g_cfg.mod_models) || strcmp(G->id, "hydro"))
+    /* The titles whose assets are an R2 archive (asset_extract.c). */
+    if (!strcmp(G->id, "hydro"))
+        s_r2_name = "HT.R2";
+    else if (!strcmp(G->id, "offroad"))
+        s_r2_name = "GD3.R2";
+    if (!s_r2_name || (!g_cfg.mod_textures && !g_cfg.mod_models))
         return;
     if (snprintf(root, sizeof root, "%s\\%s", g_cfg.mods_dir, G->id) >=
         (int)sizeof root)
@@ -787,9 +793,9 @@ static void build(const char *r2_path)
 /* ---- the game's file calls ---------------------------------------------- */
 static int is_r2(const char *path)
 {
-    size_t n = strlen(path);
-    return n >= 5 && !_stricmp(path + n - 5, "HT.R2") &&
-           (n == 5 || path[n - 6] == '\\' || path[n - 6] == '/');
+    size_t n = strlen(path), k = s_r2_name ? strlen(s_r2_name) : 0;
+    return k && n >= k && !_stricmp(path + n - k, s_r2_name) &&
+           (n == k || path[n - k - 1] == '\\' || path[n - k - 1] == '/');
 }
 
 void tex_mods_opened(const char *path, HANDLE h, DWORD access)

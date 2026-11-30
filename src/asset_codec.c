@@ -18,6 +18,18 @@ static uint32_t rd32(const uint8_t *p)
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 |
            (uint32_t)p[3] << 24;
 }
+static const uint8_t *memmem_(const uint8_t *h, size_t hn, const char *nd,
+                              size_t nn)
+{
+    size_t i;
+    if (nn > hn)
+        return NULL;
+    for (i = 0; i + nn <= hn; i++)
+        if (h[i] == (uint8_t)nd[0] && !memcmp(h + i, nd, nn))
+            return h + i;
+    return NULL;
+}
+
 static float rdf(const uint8_t *p)
 {
     uint32_t u = rd32(p);
@@ -225,6 +237,142 @@ void asset_place_csh(const char *file, asset_place_t *out)
     } else if (!strncmp(file + 1, "DIAG", 4)) {
         out->group = "Diagnostics";
     }
+}
+
+/* Offroad's tracks, by the second letter of a name: their own names, read
+ * from the game's track table (the track model each title names). */
+static const struct { char letter; const char *name; } k_or_tracks[] = {
+    { 'A', "Cliffhanger" },     { 'D', "High Octane" },
+    { 'E', "Double Barrel" },   { 'F', "Carnie o' Chaos" },
+    { 'I', "Airtime" },         { 'J', "Alpine Air" },
+    { 'L', "Eight Bowl" },      { 'M', "Tunnel Vision" },
+    { 'O', "Over 'N' Under" },  { 'T', "Track T" },
+};
+
+/* Offroad's trucks, by the code in a name (4 letters, or 3 after '_'): the
+ * twelve a player drives, each also raced by the computer under a
+ * three-letter code. Kodiak, Patriot and Brigadier are not among them and
+ * keep their model codes' names. */
+static const code_name_t k_or_trucks[] = {
+    { "NEWR", "Hyena" },        { "RAV", "Hyena" },
+    { "OUTL", "Outlaw" },       { "OUT", "Outlaw" },
+    { "F150", "General" },      { "150S", "General" },  { "GEN", "General" },
+    { "HUMM", "Thrasher" },     { "HUMS", "Thrasher" }, { "HUM", "Thrasher" },
+    { "SPT", "Silver Streak" }, { "SIL", "Silver Streak" },
+    { "SUB", "Snake Eyes" },
+    { "BIG1", "Chieftain" },    { "BG15", "Chieftain" }, { "CHF", "Chieftain" },
+    { "BAD", "Bad Omen" },      { "BADS", "Bad Omen" },
+    { "NIN", "Nitro Ninja" },
+    { "IMPR", "Wildcat" },      { "PRZZ", "Wildcat" },  { "CAT", "Wildcat" },
+    { "BUGC", "Dust Devil" },   { "BUGS", "Dust Devil" }, { "BUG", "Dust Devil" },
+    { "RALL", "Stinger" },      { "RAL", "Stinger" },
+    { "KODI", "Kodiak (unlisted)" },    { "KODS", "Kodiak (unlisted)" },
+    { "PATR", "Patriot (unlisted)" },   { "PATS", "Patriot (unlisted)" },
+    { "BRIG", "Brigadier (unlisted)" }, { "BIRG", "Brigadier (unlisted)" },
+    { "BRGS", "Brigadier (unlisted)" },
+};
+
+static const char *or_truck(const char *code4)
+{
+    char c[5];
+    size_t i, j = 0;
+
+    for (i = 0; i < 4 && code4[i]; i++)
+        if (code4[i] != '_')
+            c[j++] = code4[i];
+    c[j] = '\0';
+    for (i = 0; i < sizeof k_or_trucks / sizeof k_or_trucks[0]; i++)
+        if (!strncmp(k_or_trucks[i].code, c, strlen(k_or_trucks[i].code)) &&
+            strlen(k_or_trucks[i].code) <= j)
+            return k_or_trucks[i].name;
+    return NULL;
+}
+
+void asset_place_offroad(const char *name, asset_place_t *out)
+{
+    size_t i, len = strlen(name);
+    char c = len > 1 ? name[1] : '\0';
+
+    out->category = "other";
+    out->group = "Unsorted";
+    if (c == 'V') {
+        const char *t = len >= 7 ? or_truck(name + 3) : NULL;
+        out->category = "trucks";
+        out->group = t ? t : "Common";
+        return;
+    }
+    for (i = 0; i < sizeof k_or_tracks / sizeof k_or_tracks[0]; i++)
+        if (k_or_tracks[i].letter == c) {
+            out->category = "tracks";
+            out->group = k_or_tracks[i].name;
+            return;
+        }
+    switch (c) {
+    case '_': out->category = "shared";  out->group = "Common";       break;
+    case 'G': out->category = "shared";  out->group = "Battle modes"; break;
+    case 'W': out->category = "menus";   out->group = "Menus";        break;
+    case 'H': out->category = "hud";     out->group = "HUD";          break;
+    case 'S': out->category = "shared";  out->group = "Stadium";      break;
+    case '0': out->category = "attract"; out->group = "Attract";      break;
+    default: break;
+    }
+}
+
+int tagrec_samples(const uint8_t *p, size_t n, sample_info_t *out, int max)
+{
+    static const char begin[] = "BEGIN_RECORD";
+    size_t at = 0;
+    int count = 0;
+
+    while (at + sizeof begin <= n && count < max) {
+        const uint8_t *rec = memmem_(p + at, n - at, begin, sizeof begin);
+        const uint8_t *end;
+        sample_info_t si;
+        int have_rate = 0;
+        size_t k;
+
+        if (!rec)
+            break;
+        end = memmem_(rec + 1, n - (size_t)(rec + 1 - p), begin, sizeof begin);
+        if (!end)
+            end = p + n;
+        memset(&si, 0, sizeof si);
+        for (k = 0; rec + k < end; k++) {
+            static const char *const tags[] = { "SAMPLE_FULL_PATH",
+                                                "SAMPLE_SIZE", "SAMPLE_RATE" };
+            int t;
+            for (t = 0; t < 3; t++) {
+                size_t tl = strlen(tags[t]) + 1;
+                const uint8_t *v = rec + k + tl + 1;
+                if (rec + k + tl + 1 > end ||
+                    memcmp(rec + k, tags[t], tl))
+                    continue;
+                if (t == 0 && rec[k + tl] == 0) {
+                    const uint8_t *z = memchr(v, 0, (size_t)(end - v));
+                    const uint8_t *b = v, *dot = NULL, *q;
+                    size_t m = 0;
+                    if (!z)
+                        continue;
+                    for (q = v; q < z; q++)
+                        if (*q == '\\' || *q == '/')
+                            b = q + 1;
+                    for (q = b; q < z; q++)
+                        if (*q == '.')
+                            dot = q;
+                    for (q = b; q < (dot ? dot : z) && m < R2_NAME_LEN - 1; q++)
+                        si.stem[m++] = (char)(*q >= 'a' && *q <= 'z' ? *q - 32 : *q);
+                    si.stem[m] = '\0';
+                } else if (t > 0 && rec[k + tl] == 2 && v + 4 <= end) {
+                    if (t == 1) si.size = rd32(v);
+                    else { si.rate = rd32(v); have_rate = 1; }
+                }
+            }
+        }
+        if (have_rate && si.rate)
+            out[count++] = si;
+        at = (size_t)(end - p);
+    }
+    return count;
 }
 
 /* ---- textures ----------------------------------------------------------- */

@@ -84,6 +84,23 @@ typedef struct {
 
 void asset_place_r2(const char *name, asset_place_t *out);
 void asset_place_csh(const char *file, asset_place_t *out);
+/* Offroad Thunder's GD3.R2: tracks by the second letter, trucks (V) by the
+ * model code, menus (W), the HUD (H), shared (_) and the battle modes (G). */
+void asset_place_offroad(const char *name, asset_place_t *out);
+
+/* Offroad's sample records: tagged D objects (BEGIN_RECORD, then a name,
+ * a type byte -- 0 a string, 2 a u32 -- and the value) giving each sample's
+ * source path, size and rate. stem is the path's file name without its
+ * extension, upper case, cut to 11: the S object's name. Returns how many
+ * were written. */
+typedef struct {
+    char     stem[R2_NAME_LEN + 1];
+    uint32_t size, rate;
+} sample_info_t;
+
+int tagrec_samples(const uint8_t *p, size_t n, sample_info_t *out, int max);
+
+#define OFFROAD_GUESS_RATE 22050u       /* a sample no record gives a rate */
 
 /* ---- textures ----------------------------------------------------------- */
 enum {

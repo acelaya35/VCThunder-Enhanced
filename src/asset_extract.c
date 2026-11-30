@@ -36,8 +36,28 @@ typedef struct {
     char   line[MAX_PATH + 96];
 } man_line_t;
 
+/* The titles this exports: Hydro Thunder's HT.R2 and CSH banks, and
+ * Offroad Thunder's GD3.R2, whose sounds are S objects with their rates in
+ * its D objects' sample records. */
 typedef struct {
-    char        root[MAX_PATH];          /* <mods_dir>\hydro                */
+    const char *id, *name, *r2;
+    void      (*place)(const char *name, asset_place_t *out);
+    int         csh;
+} xt_title_t;
+
+static const xt_title_t k_titles[] = {
+    { "hydro",   "Hydro Thunder",   "HT.R2",  asset_place_r2,      1 },
+    { "offroad", "Offroad Thunder", "GD3.R2", asset_place_offroad, 0 },
+};
+
+#define XT_SAMPLES 4096
+
+typedef struct {
+    const xt_title_t *t;
+    sample_info_t *samples;              /* Offroad's sample records        */
+    int         nsamples;
+    unsigned    guessed;                 /* sounds no record gave a rate    */
+    char        root[MAX_PATH];          /* <mods_dir>\<title>              */
     int         force;
     man_line_t *old;                     /* the previous manifest           */
     size_t      nold;
@@ -248,10 +268,10 @@ static void place_dir(char *out, size_t sz, const asset_place_t *pl,
 static const char *mtl_tex_path(void *ctx, const char *name)
 {
     static char buf[MAX_PATH];
+    const xt_t *x = (const xt_t *)ctx;
     asset_place_t pl;
 
-    (void)ctx;
-    asset_place_r2(name, &pl);
+    x->t->place(name, &pl);
     /* Every model sits three folders down, as every texture does. */
     pathf(buf, sizeof buf, "../../../%s/%s/textures/%s.png", pl.category,
              pl.group, name);
@@ -293,7 +313,7 @@ static void do_model(xt_t *x, const r2_entry_t *e, const uint8_t *obj,
     char rel[MAX_PATH], mtl[64];
 
     pathf(mtl, sizeof mtl, "%s.mtl", e->name);
-    if (model_to_obj(obj, n, refs, e->nref, e->name, mtl, mtl_tex_path, NULL,
+    if (model_to_obj(obj, n, refs, e->nref, e->name, mtl, mtl_tex_path, x,
                      &o, &m)) {
         if (pathf(rel, sizeof rel, "%s\\%s.obj", dir, e->name))
             emit(x, K_MODEL, e->name, rel, o.p, o.n);
@@ -332,6 +352,36 @@ static void do_sound(xt_t *x, const char *stem, const uint8_t *pcm,
     free(s);
 }
 
+/* An Offroad sample's rate: the record whose source file the S object is
+ * named after, else the one record of its size, else a guess that the file
+ * name says is one (sound_mods.c then plays it at the game's own rate). */
+static uint32_t offroad_rate(const xt_t *x, const char *name, size_t bytes,
+                             int *guessed)
+{
+    int i, found = -1;
+    uint32_t rate = 0;
+
+    *guessed = 0;
+    for (i = 0; i < x->nsamples; i++)
+        if (!strcmp(x->samples[i].stem, name))
+            return x->samples[i].rate;
+    for (i = 0; i < x->nsamples; i++) {
+        uint32_t sz = x->samples[i].size;
+        if (sz && (sz >= bytes ? sz - bytes : bytes - sz) <= 4) {
+            if (found >= 0 && x->samples[i].rate != rate) {
+                found = -2;
+                break;
+            }
+            found = i;
+            rate = x->samples[i].rate;
+        }
+    }
+    if (found >= 0)
+        return rate;
+    *guessed = 1;
+    return OFFROAD_GUESS_RATE;
+}
+
 static int do_r2(xt_t *x, const char *game_dir)
 {
     char path[MAX_PATH], dir[MAX_PATH];
@@ -339,7 +389,7 @@ static int do_r2(xt_t *x, const char *game_dir)
     size_t n;
     uint32_t dir_off, count, i, last = 101;
 
-    pathf(path, sizeof path, "%s\\HT.R2", game_dir);
+    pathf(path, sizeof path, "%s\\%s", game_dir, x->t->r2);
     f = read_file(path, &n);
     if (!f) {
         printf("Cannot read %s. Import the game first (VCThunder.exe import).\n",
@@ -353,6 +403,19 @@ static int do_r2(xt_t *x, const char *game_dir)
         return 0;
     }
     printf("Reading %u assets from %s\n", count, path);
+    if (!x->t->csh) {
+        /* Offroad: every sample record first, for the rates. */
+        x->samples = (sample_info_t *)calloc(XT_SAMPLES, sizeof *x->samples);
+        for (i = 0; x->samples && i < count; i++) {
+            r2_entry_t e;
+            r2_entry(f + dir_off + (size_t)i * R2_DIRENT_SIZE, &e);
+            if (e.name[0] != 'D' || (uint64_t)e.off + e.size + 4 > n)
+                continue;
+            x->nsamples += tagrec_samples(f + e.off, (size_t)e.size + 4,
+                                          x->samples + x->nsamples,
+                                          XT_SAMPLES - x->nsamples);
+        }
+    }
     for (i = 0; i < count; i++) {
         r2_entry_t e;
         const uint8_t *obj;
@@ -374,7 +437,7 @@ static int do_r2(xt_t *x, const char *game_dir)
             !e.name[0])
             continue;
         obj = f + e.off;
-        asset_place_r2(e.name, &pl);
+        x->t->place(e.name, &pl);
         switch (e.name[0]) {
         case 'T': case 'M':
             place_dir(dir, sizeof dir, &pl, "textures");
@@ -387,8 +450,17 @@ static int do_r2(xt_t *x, const char *game_dir)
         case 'S': {
             size_t po, pn;
             place_dir(dir, sizeof dir, &pl, "sounds");
-            if (engine_pcm(obj, on, &po, &pn))
-                do_sound(x, e.name, obj + po, pn, ENGINE_RATE, dir);
+            if (engine_pcm(obj, on, &po, &pn)) {
+                int guessed = 0;
+                uint32_t rate = x->t->csh ? ENGINE_RATE
+                                          : offroad_rate(x, e.name, pn, &guessed);
+                char stem[64];
+
+                pathf(stem, sizeof stem, "%s%s", e.name,
+                      guessed ? "_unknownrate" : "");
+                x->guessed += (unsigned)guessed;
+                do_sound(x, stem, obj + po, pn, rate, dir);
+            }
             break;
         }
         default:
@@ -397,6 +469,8 @@ static int do_r2(xt_t *x, const char *game_dir)
     }
     printf("\r  100%%\n");
     free(f);
+    free(x->samples);
+    x->samples = NULL;
     return 1;
 }
 
@@ -447,7 +521,7 @@ static void do_csh(xt_t *x, const char *game_dir)
 }
 
 static const char k_readme[] =
-    "These are your own copy of Hydro Thunder's assets, exported by\r\n"
+    "These are your own copy of this game's assets, exported by\r\n"
     "VCThunder from the game you imported. Do not share or commit them.\r\n"
     "\r\n"
     "  textures\\NAME.png   edit at the same size; it replaces NAME in game\r\n"
@@ -465,69 +539,116 @@ int asset_extract_is_command(int argc, char **argv)
     return argc >= 2 && !_stricmp(argv[1], "extract");
 }
 
-int asset_extract_run(const char *data_dir, const char *mods_dir, int force,
-                      volatile LONG *percent, char *summary, size_t summary_sz)
+/* One title. 0 done, 1 some could not be exported, -1 not there. */
+static int extract_title(const xt_title_t *t, const char *data_dir,
+                         const char *mods_dir, int force,
+                         volatile LONG *percent, char *line, size_t linesz)
 {
     xt_t x;
     char game_dir[MAX_PATH], path[MAX_PATH];
     uint64_t sz, mt;
 
     memset(&x, 0, sizeof x);
+    x.t = t;
     x.force = force;
     x.percent = percent;
-    if (summary && summary_sz)
-        summary[0] = '\0';
-    if (!pathf(game_dir, sizeof game_dir, "%s\\hydro", data_dir) ||
-        !pathf(x.root, sizeof x.root, "%s\\hydro", mods_dir)) {
-        printf("The data or mods folder's path is too long.\n");
-        return 1;
-    }
+    if (!pathf(game_dir, sizeof game_dir, "%s\\%s", data_dir, t->id) ||
+        !pathf(x.root, sizeof x.root, "%s\\%s", mods_dir, t->id) ||
+        !pathf(path, sizeof path, "%s\\%s", game_dir, t->r2) ||
+        !stat_file(path, &sz, &mt))
+        return -1;
+    printf("== %s ==\n", t->name);
     make_dirs(x.root);
     manifest_load(&x);
-    abuf_printf(&x.man, MANIFEST_TAG ", hydro. kind, key, size, time, file.\n"
+    abuf_printf(&x.man, MANIFEST_TAG ", %s. kind, key, size, time, file.\n"
                         "# The loader skips a file whose size and time are "
-                        "still these.\n");
+                        "still these.\n", t->id);
     if (!do_r2(&x, game_dir)) {
-        if (summary && summary_sz)
-            snprintf(summary, summary_sz, "Nothing exported: Hydro Thunder's "
-                     "HT.R2 could not be read. Import the game first.");
         abuf_free(&x.man);
         free(x.old);
         return 1;
     }
-    printf("Reading the sound banks\n");
-    do_csh(&x, game_dir);
+    if (t->csh) {
+        printf("Reading the sound banks\n");
+        do_csh(&x, game_dir);
+    }
     pathf(path, sizeof path, "%s\\" MANIFEST, x.root);
     if (!write_file(path, x.man.p, x.man.n))
         printf("Could not write %s.\n", path);
     pathf(path, sizeof path, "%s\\README.txt", x.root);
     if (!stat_file(path, &sz, &mt))
         write_file(path, k_readme, sizeof k_readme - 1);
-    printf("\nExported to %s\n"
+    printf("Exported to %s\n"
            "  textures: %u written, %u already there\n"
            "  models:   %u files written, %u already there\n"
            "  sounds:   %u written, %u already there\n",
            x.root, x.wrote[K_TEX], x.kept[K_TEX], x.wrote[K_MODEL],
            x.kept[K_MODEL], x.wrote[K_SND], x.kept[K_SND]);
+    if (x.guessed)
+        printf("  %u sound(s) have no recorded rate: written at %u Hz and "
+               "named _unknownrate_;\n  they play at the game's own pitch "
+               "whatever their rate\n", x.guessed, OFFROAD_GUESS_RATE);
     if (x.failed)
         printf("  %u could not be exported (see above)\n", x.failed);
-    if (summary && summary_sz)
-        snprintf(summary, summary_sz, "Exported to %s: %u textures, %u model "
-                 "files and %u sounds written, %u already there%s.", x.root,
-                 x.wrote[K_TEX], x.wrote[K_MODEL], x.wrote[K_SND],
-                 x.kept[K_TEX] + x.kept[K_MODEL] + x.kept[K_SND],
-                 x.failed ? "; some could not be exported" : "");
-    if (percent)
-        InterlockedExchange(percent, 100);
+    printf("\n");
+    pathf(line, linesz, "%s: %u textures, %u model files, %u sounds written, "
+          "%u already there%s", t->name, x.wrote[K_TEX], x.wrote[K_MODEL],
+          x.wrote[K_SND], x.kept[K_TEX] + x.kept[K_MODEL] + x.kept[K_SND],
+          x.failed ? " (some could not be exported)" : "");
     abuf_free(&x.man);
     free(x.old);
     return x.failed ? 1 : 0;
+}
+
+/* Every title named in only (NULL: every one imported). */
+int asset_extract_run(const char *data_dir, const char *mods_dir, int force,
+                      const char *only, volatile LONG *percent, char *summary,
+                      size_t summary_sz)
+{
+    size_t i;
+    int rc = 0, any = 0;
+    char line[256];
+
+    if (summary && summary_sz)
+        summary[0] = '\0';
+    for (i = 0; i < sizeof k_titles / sizeof k_titles[0]; i++) {
+        int r;
+        if (only && _stricmp(only, k_titles[i].id))
+            continue;
+        r = extract_title(&k_titles[i], data_dir, mods_dir, force, percent,
+                          line, sizeof line);
+        if (r < 0)
+            continue;
+        any = 1;
+        rc |= r;
+        if (summary && summary_sz) {
+            size_t used = strlen(summary);
+            pathf(summary + used, summary_sz - used, "%s%s", used ? "; " : "",
+                  line);
+        }
+    }
+    if (!any) {
+        printf("No imported game to export from under %s. Import Hydro "
+               "Thunder or Offroad Thunder first\n(VCThunder.exe import).\n",
+               data_dir);
+        if (summary && summary_sz)
+            pathf(summary, summary_sz, "Nothing exported: import Hydro "
+                  "Thunder or Offroad Thunder first.");
+        rc = 1;
+    } else if (summary && summary_sz) {
+        size_t used = strlen(summary);
+        pathf(summary + used, summary_sz - used, ". Under %s.", mods_dir);
+    }
+    if (percent)
+        InterlockedExchange(percent, 100);
+    return rc;
 }
 
 int asset_extract_cli(int argc, char **argv, const char *data_dir,
                       const char *mods_dir)
 {
     char data[MAX_PATH], mods[MAX_PATH];
+    const char *only = NULL;
     int i, force = 0;
 
     pathf(data, sizeof data, "%s", data_dir);
@@ -539,15 +660,18 @@ int asset_extract_cli(int argc, char **argv, const char *data_dir,
             pathf(data, sizeof data, "%s", argv[++i]);
         } else if (!strcmp(argv[i], "--out") && i + 1 < argc) {
             pathf(mods, sizeof mods, "%s", argv[++i]);
+        } else if (!_stricmp(argv[i], "hydro") || !_stricmp(argv[i], "offroad")) {
+            only = argv[i];
         } else {
-            printf("usage: VCThunder.exe extract [--force] [--data DIR] "
-                   "[--out DIR]\n"
-                   "  Writes Hydro Thunder's textures (PNG), models (OBJ) "
-                   "and sounds (WAV)\n  from your imported game into the "
-                   "mods folder, filed by track and boat.\n"
+            printf("usage: VCThunder.exe extract [hydro|offroad] [--force] "
+                   "[--data DIR] [--out DIR]\n"
+                   "  Writes the textures (PNG), models (OBJ) and sounds "
+                   "(WAV) of Hydro Thunder\n  and Offroad Thunder, as "
+                   "imported, into the mods folder, filed by track,\n"
+                   "  boat and truck. One title, or every one imported.\n"
                    "  --force rewrites files that are already there.\n");
             return 2;
         }
     }
-    return asset_extract_run(data, mods, force, NULL, NULL, 0);
+    return asset_extract_run(data, mods, force, only, NULL, NULL, 0);
 }
