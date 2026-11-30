@@ -701,6 +701,40 @@ int  audio_install(void);
  * DATA cell. See audio.c. */
 int  audio_install_passthrough(void);
 void audio_shutdown(void);
+/* mods_files.c: which files under <mods_dir>\<title> are edits. */
+typedef struct mods_manifest mods_manifest_t;
+typedef int (*mods_visit_fn)(void *ctx, const char *path, const char *name);
+mods_manifest_t *mods_manifest_load(const char *root);
+void mods_manifest_free(mods_manifest_t *m);
+int  mods_edited(const mods_manifest_t *m, const char *rel, uint64_t size,
+                 uint64_t mtime);
+/* Every file ending in ext under root that is an edit; returns how many fn
+ * accepted, and how many were skipped as unedited. */
+unsigned mods_walk(const char *root, const char *ext,
+                   const mods_manifest_t *man, mods_visit_fn fn, void *ctx,
+                   unsigned *unedited);
+/* sound_mods.c: [mods] sounds. A replacement for 16-bit mono PCM, found by
+ * its content, or NULL. Call after any held-thread check, from any thread. */
+typedef struct { const int16_t *pcm; uint32_t frames, rate; } sound_mod_t;
+void sound_mods_install(void);
+const sound_mod_t *sound_mod_find(const int16_t *pcm, uint32_t bytes,
+                                  uint32_t rate);
+/* asset_extract.c: `extract`, the game's textures, models and sounds as
+ * PNG, OBJ and WAV under <mods_dir>\hydro. Returns a process exit code. */
+int  asset_extract_is_command(int argc, char **argv);
+int  asset_extract_cli(int argc, char **argv, const char *data_dir,
+                       const char *mods_dir);
+int  asset_extract_run(const char *data_dir, const char *mods_dir, int force,
+                       volatile LONG *percent, char *summary,
+                       size_t summary_sz);
+/* tex_mods.c: [mods] textures and models, Hydro's edits given to the game
+ * as it reads HT.R2. win32_bind.c passes the game's opens, reads and
+ * closes through here; any thread. */
+void tex_mods_install(void);
+void tex_mods_opened(const char *path, HANDLE h, DWORD access);
+BOOL tex_mods_readfile(HANDLE h, void *buf, DWORD n, DWORD *got,
+                       OVERLAPPED *ov);
+void tex_mods_closed(HANDLE h);
 /* boost.c's muffle on the whole mix, 0 (none) .. 1; any thread. */
 void audio_set_boost_muffle(float amount);
 
@@ -889,6 +923,10 @@ typedef struct {
     char exe[MAX_PATH];
     char data_dir[MAX_PATH];
     char save_dir[MAX_PATH];
+    char mods_dir[MAX_PATH]; /* mods/<title>/: the export and its edits     */
+    int  mod_sounds;         /* [mods] sounds: play edited sounds found there */
+    int  mod_textures;       /* [mods] textures: use edited textures (Hydro) */
+    int  mod_models;         /* [mods] models: use edited models (Hydro)    */
     char log_file[MAX_PATH];
     log_level_t log_level;
     unsigned cpu_hz;      /* synthetic CPU rate the game is told it has */

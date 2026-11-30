@@ -80,7 +80,22 @@ static HANDLE WINAPI ov_CreateFileA(LPCSTR name, DWORD access, DWORD share,
     else
         LOGT("CreateFileA '%s' access=0x%08lX (%s) -> %p", path,
              (unsigned long)access, writing ? "write" : "read", h);
+    tex_mods_opened(path, h, access);
     return h;
+}
+
+/* [mods] textures and models: HT.R2 as edited (tex_mods.c); every other
+ * handle passes straight through. */
+static BOOL WINAPI ov_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got,
+                               LPOVERLAPPED ov)
+{
+    return tex_mods_readfile(h, buf, n, got, ov);
+}
+
+static BOOL WINAPI ov_CloseHandle(HANDLE h)
+{
+    tex_mods_closed(h);
+    return CloseHandle(h);
 }
 
 static BOOL WINAPI ov_DeleteFileA(LPCSTR name)
@@ -646,6 +661,8 @@ static const struct { const char *name; void *fn; } OVERRIDE[] = {
     { "TerminateProcess",      (void *)ov_TerminateProcess      },
     { "ExitThread",            (void *)ov_ExitThread            },
     { "CreateFileA",           (void *)ov_CreateFileA           },
+    { "ReadFile",              (void *)ov_ReadFile              },
+    { "CloseHandle",           (void *)ov_CloseHandle           },
     { "DeleteFileA",           (void *)ov_DeleteFileA           },
     { "SetCurrentDirectoryA",  (void *)ov_SetCurrentDirectoryA  },
     { "GetDriveTypeA",         (void *)ov_GetDriveTypeA         },

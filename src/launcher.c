@@ -3198,6 +3198,12 @@ static int play_index(int id)
 }
 
 /* Files & Logging: where a game comes from, above the folder it goes to. */
+static const char k_extract_note[] =
+    "Export writes Hydro Thunder's textures (PNG), models (OBJ) and sounds "
+    "(WAV) from your imported game into the mods folder, filed by track and "
+    "boat. Edit a file there and it replaces the game's own; files are never "
+    "overwritten by a later export.";
+
 static const char k_import_note[] =
     "VCThunder plays your own copy of each game. Choose its MAME CHD: the "
     "game is read straight out of it, checked to be the build VCThunder "
@@ -3213,9 +3219,76 @@ static int files_panel_layout(int *note_y, int *note_h, int *button_y,
     if (note_y) *note_y = top + 26;
     if (note_h) *note_h = nh;
     if (button_y) *button_y = top + 26 + nh + 8;
+    int en = text_block_height(theme_font(), k_extract_note, width - 40);
     if (state_y) *state_y = top + 26 + nh + 8 + CTRL_H + 8;
-    return top + 26 + nh + 8 + CTRL_H + 8 + PLAY_TITLES * 20 + BOX_GAP;
+    return top + 26 + nh + 8 + CTRL_H + 8 + PLAY_TITLES * 20 + 12 + en + 8 +
+           CTRL_H + BOX_GAP;
 }
+
+/* ---- exporting Hydro's assets (asset_extract.c) on a thread ------------- */
+static struct {
+    HANDLE thread;
+    volatile LONG percent, finished;
+    char data_dir[MAX_PATH], mods_dir[MAX_PATH];
+    char summary[MAX_PATH + 256];
+} s_extract;
+
+static DWORD WINAPI extract_main(LPVOID unused)
+{
+    (void)unused;
+    asset_extract_run(s_extract.data_dir, s_extract.mods_dir, 0,
+                      &s_extract.percent, s_extract.summary,
+                      sizeof s_extract.summary);
+    InterlockedExchange(&s_extract.finished, 1);
+    return 0;
+}
+
+static void extract_start(void)
+{
+    const char *mods = model_value("paths", "mods_dir");
+
+    if (s_extract.thread)
+        return;
+    snprintf(s_extract.data_dir, sizeof s_extract.data_dir, "%s",
+             model_value("paths", "data_dir"));
+    snprintf(s_extract.mods_dir, sizeof s_extract.mods_dir, "%s",
+             mods && *mods ? mods : "mods");
+    s_extract.percent = 0;
+    s_extract.finished = 0;
+    s_extract.thread = CreateThread(NULL, 0, extract_main, NULL, 0, NULL);
+    if (!s_extract.thread) {
+        set_status("Could not start the export.");
+        return;
+    }
+    SetTimer(s_window, EXTRACT_TIMER, 200, NULL);
+    EnableWindow(GetDlgItem(s_page, IDC_EXTRACT), FALSE);
+    set_status("Exporting Hydro Thunder's textures, models and sounds...");
+}
+
+static void extract_tick(void)
+{
+    char line[64];
+    HWND b = GetDlgItem(s_page, IDC_EXTRACT);
+
+    if (!s_extract.thread)
+        return;
+    if (!s_extract.finished) {
+        snprintf(line, sizeof line, "Exporting... %ld%%", (long)s_extract.percent);
+        if (b)
+            SetWindowTextA(b, line);
+        return;
+    }
+    KillTimer(s_window, EXTRACT_TIMER);
+    WaitForSingleObject(s_extract.thread, INFINITE);
+    CloseHandle(s_extract.thread);
+    s_extract.thread = NULL;
+    if (b) {
+        SetWindowTextA(b, "Export Hydro assets");
+        EnableWindow(b, TRUE);
+    }
+    set_status(s_extract.summary);
+}
+
 
 static int game_path(const char *title, char *out, size_t out_size);
 static int title_files(const char *title, const char **name, const char **exe);
@@ -3245,7 +3318,19 @@ static void render_files_panel(void)
         make_control(0, "STATIC", line, SS_LEFT, 20, state_y + i * 20,
                      width - 40, 20, s_page, 0);
     }
-    frame_topic(page_header_bottom(), state_y + PLAY_TITLES * 20);
+    {
+        int ey = state_y + PLAY_TITLES * 20 + 12;
+        int en = text_block_height(theme_font(), k_extract_note, width - 40);
+
+        make_control(0, "STATIC", k_extract_note, SS_LEFT, 20, ey, width - 40,
+                     en, s_page, 0);
+        button = make_control(0, "BUTTON", s_extract.thread ? "Exporting..." :
+                              "Export Hydro assets", BS_PUSHBUTTON | WS_TABSTOP,
+                              20, ey + en + 8, min(240, width - 40), CTRL_H,
+                              s_page, IDC_EXTRACT);
+        EnableWindow(button, !s_extract.thread);
+        frame_topic(page_header_bottom(), ey + en + 8 + CTRL_H);
+    }
 }
 
 
@@ -6171,6 +6256,10 @@ static void handle_command(WPARAM wparam, LPARAM lparam)
         show_log_files();
         return;
     }
+    if (id == IDC_EXTRACT && notify == BN_CLICKED) {
+        extract_start();
+        return;
+    }
     if (id == IDC_FFB_TEST && notify == BN_CLICKED) {
         const input_probe_device_t *d = s_probe_selected >= 0 ?
             input_probe_device((unsigned)s_probe_selected) : NULL;
@@ -6293,6 +6382,8 @@ static LRESULT CALLBACK launcher_proc(HWND h, UINT message, WPARAM wparam,
             pad_tick();
         } else if (wparam == IMPORT_TIMER)
             import_tick();
+        else if (wparam == EXTRACT_TIMER)
+            extract_tick();
         return 0;
     case WM_APP + 1:
         refresh_input_probe(1);

@@ -616,6 +616,10 @@ __declspec(dllexport) int shim_run(void)
          * no game and so opens no log to truncate. */
         if (ingest_is_command(argc, argv))
             ExitProcess((UINT)ingest_cli(g_cfg.data_dir));
+        /* `extract`: the imported game's assets as files to edit. */
+        if (asset_extract_is_command(argc, argv))
+            ExitProcess((UINT)asset_extract_cli(argc, argv, g_cfg.data_dir,
+                                                g_cfg.mods_dir));
         int parsed = config_parse_argv(&g_cfg, argc, argv);
         if (parsed <= 0)
             ExitProcess(parsed < 0 ? 0 : 2);
@@ -697,6 +701,10 @@ __declspec(dllexport) int shim_run(void)
 
     /* After the stubs, so these overwrite them rather than the other way round. */
     glide_bind();
+    /* Before the mixer, so the first sound played is already looked up. */
+    sound_mods_install();
+    /* Before the game's first open of HT.R2, which builds the overlays. */
+    tex_mods_install();
     if (audio_ready() && !audio_install())
         goto fail;
     timebase_init(g_cfg.cpu_hz, g_cfg.speed_percent);

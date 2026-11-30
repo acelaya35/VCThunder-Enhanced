@@ -531,6 +531,7 @@ trims (§4.3.1).
 |---|---|---|
 | `data_dir` | `data` | the folder holding each title's dump, as `<title>/` |
 | `save_dir` | `save` | everything the game writes: settings, audits, high scores |
+| `mods_dir` | `mods` | `VCThunder.exe extract` writes the game's assets to `<mods_dir>\<title>\`, and edited ones load from there (`[mods]`) |
 | `exe` | empty | developer key: an executable outside the pack |
 
 ### `[graphics]`
@@ -698,6 +699,22 @@ shift_up   = 6    ; R1
 ### `[link]`
 
 `link` (`off`) and `link_rx_budget` (`64`, 1..4096, datagrams per frame): §7.
+
+### `[mods]`
+
+`VCThunder.exe extract` writes Hydro Thunder's textures (PNG), models (OBJ
+and MTL) and sounds (WAV, at the rate the game plays them) from your imported
+game into `<mods_dir>\hydro\`, filed by track and boat, with a
+`manifest.txt` of what it wrote. Edit a file there and it replaces the game's
+own; files still as exported are skipped. It never overwrites a file already
+there unless given `--force`. The export is your own copy of the game: it
+stays out of the repository.
+
+| key | default | |
+|---|---|---|
+| `sounds` | `true` | edited WAVs, of any rate, mono or stereo 16-bit, play in place of the sound whose key ends their name |
+| `textures` | `true` | edited PNGs, at the texture's size or a whole multiple of it, replace the HT.R2 texture of their name (Hydro Thunder) |
+| `models` | `true` | edited OBJs replace the HT.R2 model of their name (Hydro Thunder). Keep the exported material names (`m<k>_...`); a face in an unknown group joins the model's first |
 
 ### `[diagnostics]`
 

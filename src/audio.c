@@ -688,6 +688,17 @@ static void __cdecl av_Play(uint32_t voice, const int16_t *pcm, uint32_t rate,
             break;
         }
 
+    /* After the loop flags, which key on the game's own pointer. A mod plays
+     * at its own rate; pitch is relative to whatever the rate is. */
+    {
+        const sound_mod_t *m = sound_mod_find(pcm, bytes, rate);
+
+        if (m) {
+            pcm = m->pcm;
+            bytes = m->frames * 2u;
+            rate = m->rate;
+        }
+    }
     EnterCriticalSection(&s_voice_cs);
     v = &s_voice[voice];
     v->pcm    = pcm;

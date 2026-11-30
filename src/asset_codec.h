@@ -1,0 +1,177 @@
+/* asset_codec.h -- Hydro Thunder's R2 assets, decoded without the game.
+ * SPDX-License-Identifier: MIT.  Copyright (c) 2026 VCThunder contributors.
+ *
+ * Pure byte-in, byte-out code with no Win32 and no globals, so the same file
+ * is the extractor's decoder, the loader's encoder and a unit test's subject.
+ * Every reader takes a length and refuses what does not fit in it: these
+ * bytes come from a file the user supplied.
+ *
+ * Layouts (all little-endian; "base" is an object's first byte after its
+ * 4-byte u24 size + type-letter header, and every offset an object stores is
+ * relative to its base):
+ *
+ *   HT.R2      header 0x88 bytes: +0x20 directory offset, +0x2c entry count.
+ *              Directory entries are 76 bytes: offset, size (excludes the
+ *              4-byte header), reference count, then a 12-byte name. An
+ *              object's references follow it at offset+size+8, 16 bytes
+ *              each: a 12-byte name and the base offset its pointer patches.
+ *   texture    T/M objects. Base +0x0c Glide format, +0x10 width, +0x14
+ *              height, +0x18 large LOD, +0x1c small LOD, +0x20 aspect, then
+ *              a 1024-byte palette for P_8/AP_88, then every LOD's texels
+ *              from the largest down.
+ *   model      G objects. Base u32 words: [1] groups, [2] materials,
+ *              [3] polygons, [5] vertices, [6] UVs, [10] group table,
+ *              [12] polygons, [13] materials, [14] vertices, [15] UVs.
+ *              Groups are 196 bytes (id, batch count, batch table); a batch
+ *              is 12 bytes (polygon count, first polygon, material); a
+ *              polygon is 48 bytes with its normal at +16 and corners at
+ *              +28 as (vertex, colour, uv) u16 triples; a vertex is 24 bytes
+ *              with x,y,z first; a UV is two floats; a material is 44 bytes
+ *              with its texture pointer at +20.
+ *   CSH        "CASH", entry count at +12, lengths from +16, and the sounds
+ *              packed at the end of the file: 16-bit mono at 31250 Hz.
+ *   S object   in HT.R2: an engine loop, u32 byte count then 16-bit mono at
+ *              15625 Hz.
+ */
+#ifndef ASSET_CODEC_H
+#define ASSET_CODEC_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define R2_HEADER_SIZE   0x88u
+#define R2_DIRENT_SIZE   76u
+#define R2_REF_SIZE      16u
+#define R2_NAME_LEN      12u
+
+#define CSH_RATE         31250u
+#define ENGINE_RATE      15625u
+
+/* ---- growable byte buffer ---------------------------------------------- */
+typedef struct {
+    uint8_t *p;
+    size_t   n, cap;
+    int      oom;                       /* sticky: a failed grow            */
+} abuf_t;
+
+void abuf_free(abuf_t *b);
+void abuf_put(abuf_t *b, const void *p, size_t n);
+void abuf_printf(abuf_t *b, const char *fmt, ...)
+#if defined(__GNUC__)
+    __attribute__((format(printf, 2, 3)))
+#endif
+    ;
+
+/* ---- archive ------------------------------------------------------------ */
+typedef struct {
+    char     name[R2_NAME_LEN + 1];
+    uint32_t off, size, nref;
+} r2_entry_t;
+
+/* 0 when the header is not an R2's. */
+int  r2_header(const uint8_t *hdr, size_t n, uint32_t *dir_off,
+               uint32_t *count);
+void r2_entry(const uint8_t rec[R2_DIRENT_SIZE], r2_entry_t *e);
+
+/* Where an asset goes under the export root: a category ("tracks", "boats",
+ * "shared", "menus", "attract", "hud" or "other") and a display group
+ * ("Thunder Park", "Banshee", "Common"...). From an R2 name, or a CSH file
+ * name such as SBANSAA0.CSH. */
+typedef struct {
+    const char *category;
+    const char *group;
+} asset_place_t;
+
+void asset_place_r2(const char *name, asset_place_t *out);
+void asset_place_csh(const char *file, asset_place_t *out);
+
+/* ---- textures ----------------------------------------------------------- */
+enum {
+    TEX_RGB_332 = 0, TEX_A_8 = 2, TEX_I_8 = 3, TEX_AI_44 = 4, TEX_P_8 = 5,
+    TEX_ARGB_8332 = 8, TEX_RGB_565 = 10, TEX_ARGB_1555 = 11,
+    TEX_ARGB_4444 = 12, TEX_AI_88 = 13, TEX_AP_88 = 14
+};
+
+typedef struct {
+    uint32_t fmt, w, h;                 /* w, h: the largest level          */
+    uint32_t lod_large, lod_small, aspect;
+    uint32_t bpp;                       /* bytes per texel                  */
+    uint32_t levels;
+    size_t   texel_bytes;               /* every level                      */
+    size_t   pal_off, texel_off;        /* in the object, header included   */
+} tex_info_t;
+
+/* obj is the whole object, header included. 0 on any inconsistency. */
+int    tex_parse(const uint8_t *obj, size_t n, tex_info_t *t);
+void   tex_level_dims(const tex_info_t *t, uint32_t level, uint32_t *w,
+                      uint32_t *h);
+/* The largest level as RGBA8, w*h*4 bytes. */
+int    tex_decode(const tex_info_t *t, const uint8_t *obj, size_t n,
+                  uint8_t *rgba);
+/* RGBA8 of the largest level back into the object's own format, every
+ * level rebuilt by 2x2 averaging; paletted formats keep the object's
+ * palette and take the nearest entry. Writes t->texel_bytes into texels. */
+int    tex_encode(const tex_info_t *t, const uint8_t *obj, size_t n,
+                  const uint8_t *rgba, uint8_t *texels);
+
+/* ---- PNG ---------------------------------------------------------------- */
+/* RGBA8 in, a PNG out (deflate with fixed codes). */
+int png_write(abuf_t *out, const uint8_t *rgba, uint32_t w, uint32_t h);
+/* Any non-interlaced 8- or 16-bit PNG to RGBA8; *rgba is malloc'd. A
+ * message for the user in why on failure. */
+int png_read(const uint8_t *png, size_t n, uint8_t **rgba, uint32_t *w,
+             uint32_t *h, char *why, size_t whysz);
+
+/* zlib stream inflate, for png_read and its test. *out is malloc'd. */
+int zinflate(const uint8_t *z, size_t n, uint8_t **out, size_t *outn);
+
+/* ---- models ------------------------------------------------------------- */
+/* Texture names a model's materials use, in material order; "" for an
+ * untextured one. names must hold nmat entries; returns nmat or -1. */
+int model_materials(const uint8_t *obj, size_t n, const uint8_t *refs,
+                    uint32_t nref, char (*names)[R2_NAME_LEN + 1],
+                    int max_names);
+/* OBJ and MTL text. mtl_name is the .mtl file name the OBJ refers to;
+ * tex_path(name) gives the path an MTL map_Kd uses for a texture, or NULL
+ * to leave the material untextured. Right-handed, +Y up. */
+int model_to_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
+                 uint32_t nref, const char *model_name, const char *mtl_name,
+                 const char *(*tex_path)(void *ctx, const char *name),
+                 void *ctx, abuf_t *obj_out, abuf_t *mtl_out);
+
+/* A model rebuilt from an edited OBJ (as model_to_obj wrote it, or as
+ * Blender exports it): the whole object, header included, and its new
+ * reference table. Groups and materials are those of the original; a face
+ * names its material as m<k>_..., and a group as group<id>. */
+typedef struct {
+    uint8_t *obj;
+    size_t   obj_n;
+    uint8_t *refs;
+    uint32_t nref;
+} model_built_t;
+
+int  model_from_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
+                    uint32_t nref, const char *text, size_t text_n,
+                    model_built_t *out, char *why, size_t whysz);
+void model_built_free(model_built_t *b);
+
+/* ---- sounds ------------------------------------------------------------- */
+/* The content key a sound is replaced by: FNV-1a 64 of its PCM bytes. */
+uint64_t snd_key(const void *pcm, size_t bytes);
+/* A 16-bit mono WAV. */
+void wav_write(abuf_t *out, const int16_t *pcm, uint32_t frames,
+               uint32_t rate);
+
+typedef struct {
+    uint32_t count;
+    size_t   data_off;                  /* first sound                      */
+} csh_info_t;
+
+int csh_parse(const uint8_t *f, size_t n, csh_info_t *c);
+/* Sound i's position and length in bytes. */
+int csh_sound(const uint8_t *f, size_t n, const csh_info_t *c, uint32_t i,
+              size_t *off, size_t *len);
+/* An engine S object's PCM, from its whole object. */
+int engine_pcm(const uint8_t *obj, size_t n, size_t *off, size_t *len);
+
+#endif

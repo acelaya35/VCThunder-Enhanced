@@ -127,6 +127,7 @@ NET_LINK_TEST     := build/tests/net-link-test.exe
 RUMBLE_TEST       := build/tests/rumble-model-test.exe
 BUTTON_TEST       := build/tests/button-mask-test.exe
 LOD_TEST          := build/tests/lod-test.exe
+ASSET_TEST        := build/tests/asset-codec-test.exe
 LAUNCHER_PAD_TEST := build/tests/launcher-pad-test.exe
 KEYLOK_TEST       := build/tests/keylok-test.exe
 MENU_MODEL_TEST   := build/tests/menu-model-test.exe
@@ -444,7 +445,7 @@ conformance-accept: conformance-frames
 
 .PHONY: all check check-full defs deps pack pack-cfg pack-ini clean renderer tools shaders ini-doc-test \
         launcher-model-test launcher-pad-test \
-        config-test round-trip-test emitter-test button-test lod-test di-role-test import-test bezel-test \
+        config-test round-trip-test emitter-test button-test lod-test asset-test di-role-test import-test bezel-test \
         keylok-test menu-model-test cpu-test \
         FORCE \
         conformance conformance-frames conformance-accept widescreen-test net-link-test \
@@ -647,6 +648,9 @@ check:
 	@echo
 	@echo "== mesh detail: lod.c's walk against the game's =="
 	@$(MAKE) --no-print-directory lod-test
+	@echo
+	@echo "== asset export: textures, PNG, models, sound banks, built in memory =="
+	@$(MAKE) --no-print-directory asset-test
 	@echo
 	@echo "== the launcher driven from a controller =="
 	@$(MAKE) --no-print-directory launcher-pad-test
@@ -856,6 +860,15 @@ $(LOD_TEST): tests/lod_test.c src/lod.c src/vcthunder.h src/game.h
 
 lod-test: $(LOD_TEST)
 	@./$(LOD_TEST)
+
+# asset_codec.c on textures, models and sound banks the test builds itself:
+# no game data, so it runs wherever the build does.
+$(ASSET_TEST): tests/asset_codec_test.c src/asset_codec.c src/asset_codec.h
+	@mkdir -p $(dir $@)
+	$(CC) $(LINK_CFLAGS) $(LDFLAGS_REPRO) -Isrc -Itests -o $@ $< -lkernel32
+
+asset-test: $(ASSET_TEST)
+	@./$(ASSET_TEST)
 
 # The launcher driven from a controller: what a press means and where a move
 # lands, on a pinned clock, with no window and no device.

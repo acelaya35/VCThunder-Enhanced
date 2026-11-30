@@ -33,11 +33,40 @@ typedef struct {
 
 _Static_assert(sizeof(or_attr_t) == 40, "Offroad Audiolib attribute ABI changed");
 
+/* A voice playing a mod (sound_mods.c) runs entirely in the mod's own frames
+ * and rate: attr holds those, and the game's own view of the voice is kept
+ * beside it and given back by GetAttr, so the game never sees a pointer,
+ * length, rate or position it did not set. The rate the game sets later is
+ * scaled by mod_rate / g_rate0, so engine pitch still moves a modded engine,
+ * and positions and the loop point map by the fraction of the sound. */
 typedef struct {
     or_attr_t attr;
     uint64_t  cursor;           /* 32.32 source-frame cursor                */
     int       allocated;
+    int       mod;              /* attr is a mod's; the g_* are the game's  */
+    uint32_t  g_pcm, g_frames, g_rate, g_rate0, g_loop, mod_rate;
 } or_voice_t;
+
+static uint32_t mod_pos(const or_voice_t *v, uint32_t game_pos)
+{
+    if (game_pos > v->g_frames)
+        game_pos = v->g_frames;
+    return (uint32_t)((uint64_t)game_pos * v->attr.frames / v->g_frames);
+}
+
+static uint32_t game_pos(const or_voice_t *v, uint32_t pos)
+{
+    uint64_t g = (uint64_t)pos * v->g_frames / v->attr.frames;
+
+    return g > v->g_frames ? v->g_frames : (uint32_t)g;
+}
+
+static uint32_t mod_rate(const or_voice_t *v, uint32_t game_rate)
+{
+    uint64_t r = (uint64_t)game_rate * v->mod_rate / v->g_rate0;
+
+    return r > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)r;
+}
 
 static or_voice_t s_voice[OR_VOICES];
 static CRITICAL_SECTION s_cs;
@@ -266,6 +295,26 @@ static int __cdecl or_Allocate(const or_attr_t *initial)
 
     memset(&s_voice[i], 0, sizeof s_voice[i]);
     memcpy(&s_voice[i].attr, initial, sizeof s_voice[i].attr);
+    if (initial->pcm_addr && initial->frames && initial->rate_hz &&
+        initial->frames <= 0x7FFFFFFFu) {
+        const sound_mod_t *m = sound_mod_find(
+            (const int16_t *)(uintptr_t)initial->pcm_addr,
+            initial->frames * 2u, initial->rate_hz);
+        or_voice_t *v = &s_voice[i];
+
+        if (m) {
+            v->mod = 1;
+            v->g_pcm = initial->pcm_addr;
+            v->g_frames = initial->frames;
+            v->g_rate = v->g_rate0 = initial->rate_hz;
+            v->g_loop = initial->loop_point;
+            v->mod_rate = m->rate;
+            v->attr.pcm_addr = (uint32_t)(uintptr_t)m->pcm;
+            v->attr.frames = m->frames;
+            v->attr.rate_hz = m->rate;
+            v->attr.loop_point = mod_pos(v, initial->loop_point);
+        }
+    }
     s_voice[i].attr.gain_l = gain16(s_voice[i].attr.gain_l);
     s_voice[i].attr.gain_r = gain16(s_voice[i].attr.gain_r);
     s_voice[i].attr.loops_done = 0;
@@ -322,6 +371,15 @@ static int __cdecl or_GetAttr(uint32_t slot, or_attr_t *out)
         return 1;
     }
     memcpy(out, &s_voice[slot].attr, sizeof *out);
+    if (s_voice[slot].mod) {
+        const or_voice_t *v = &s_voice[slot];
+
+        out->pcm_addr = v->g_pcm;
+        out->frames = v->g_frames;
+        out->rate_hz = v->g_rate;
+        out->loop_point = v->g_loop;
+        out->position = game_pos(v, v->attr.position);
+    }
     LeaveCriticalSection(&s_cs);
     return 0;
 }
@@ -345,19 +403,27 @@ static int __cdecl or_SetAttr(uint32_t slot, const or_attr_t *in, uint32_t mask)
     }
     was_playing = v->attr.playing != 0;
 
-    if (mask & 0x01u)
-        v->attr.rate_hz = in->rate_hz;
+    if (mask & 0x01u) {
+        v->g_rate = in->rate_hz;
+        v->attr.rate_hz = v->mod ? mod_rate(v, in->rate_hz) : in->rate_hz;
+    }
     if (mask & 0x04u) {
         v->attr.gain_l = gain16(in->gain_l);
         v->attr.gain_r = gain16(in->gain_r);
     }
     if (mask & 0x08u)
         v->attr.loops = in->loops;
-    if (mask & 0x10u)
-        v->attr.loop_point = in->loop_point;
+    if (mask & 0x10u) {
+        v->g_loop = in->loop_point;
+        v->attr.loop_point = v->mod ? mod_pos(v, in->loop_point)
+                                    : in->loop_point;
+    }
     if (mask & 0x40u) {
-        v->attr.position = in->position > v->attr.frames
-                         ? v->attr.frames : in->position;
+        if (v->mod)
+            v->attr.position = mod_pos(v, in->position);
+        else
+            v->attr.position = in->position > v->attr.frames
+                             ? v->attr.frames : in->position;
         v->cursor = (uint64_t)v->attr.position << 32;
     }
     if (mask & 0x20u) {

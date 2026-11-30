@@ -510,6 +510,30 @@ SETTING("paths", "save_dir",
              SF_REQUIRED | SF_DIR | SF_ADVANCED, WARNING_NONE,
              "High scores and the games' own operator settings. Another "
              "folder starts them from scratch."))
+SETTING("paths", "mods_dir",
+        STORE(VCT_STORE_STR, mods_dir, "mods", NULL, 0, 0),
+        SHOW(PAGE_FILES, "Mods folder", ST_TEXT,
+             SF_DIR | SF_ADVANCED | SF_UNSHIPPED, WARNING_NONE,
+             "Where `extract` writes the game's textures, models and "
+             "sounds, and where edited ones are loaded from: <folder>\\<game>."))
+SETTING("mods", "sounds",
+        STORE(VCT_STORE_BOOL, mod_sounds, "true", NULL, 0, 0),
+        SHOW(PAGE_FILES, "Play replacement sounds", ST_BOOL,
+             SF_ADVANCED | SF_UNSHIPPED, WARNING_NONE,
+             "WAVs in the mods folder edited since `extract` wrote them, or "
+             "added under a game sound's key, play in its place."))
+SETTING("mods", "textures",
+        STORE(VCT_STORE_BOOL, mod_textures, "true", NULL, 0, 0),
+        SHOW(PAGE_FILES, "Use replacement textures", ST_BOOL,
+             SF_ADVANCED | SF_UNSHIPPED, WARNING_NONE,
+             "Hydro Thunder textures in the mods folder that were edited "
+             "since `extract` wrote them replace the game's own."))
+SETTING("mods", "models",
+        STORE(VCT_STORE_BOOL, mod_models, "true", NULL, 0, 0),
+        SHOW(PAGE_FILES, "Use replacement models", ST_BOOL,
+             SF_ADVANCED | SF_UNSHIPPED, WARNING_NONE,
+             "Hydro Thunder models (OBJ) in the mods folder that were edited "
+             "since `extract` wrote them replace the game's own."))
 SETTING("diagnostics", "log_file",
         STORE(VCT_STORE_STR, log_file, "vcthunder.log", NULL, 0, 0),
         SHOW(PAGE_FILES, "Log file", ST_TEXT,

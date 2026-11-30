@@ -81,6 +81,8 @@ enum {
     IDC_RESTORE_DEFAULTS,
     IDC_ABOUT_LINK,
     IDC_SHOW_LOGS,
+    /* Files & Logging: `extract`, Hydro's assets into the mods folder. */
+    IDC_EXTRACT,
     /* The Graphics page's Bezel box, one of each per row (MODEL_BEZELS),
      * and Ultimate's way back to Arctic's art. */
     IDC_BEZEL_ENABLE = 400,
@@ -182,6 +184,7 @@ extern const char k_driving_hint[];
 /* ---- importing a game from a CHD: src/launcher_import.c ----------------- */
 
 #define IMPORT_TIMER 2
+#define EXTRACT_TIMER 3
 
 int  import_running(void);
 void import_pick(void);                 /* the system's file dialog         */

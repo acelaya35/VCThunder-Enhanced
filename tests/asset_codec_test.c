@@ -1,0 +1,518 @@
+/* asset_codec_test.c -- asset_codec.c on objects built in memory.
+ * SPDX-License-Identifier: MIT.  Copyright (c) 2026 VCThunder contributors.
+ *
+ * No game data: every texture, model and sound bank here is made by the test
+ * in the layout asset_codec.h documents, so the decoder is checked against
+ * the layout and the encoder against the decoder.
+ */
+#include "../src/asset_codec.c"
+
+#include <stdio.h>
+
+static int s_fail, s_pass;
+
+static const char *mtl_tex_path_test(void *ctx, const char *name);
+
+#define CHECK(cond, ...)                                                     \
+    do {                                                                     \
+        if (cond) {                                                          \
+            s_pass++;                                                        \
+        } else {                                                             \
+            s_fail++;                                                        \
+            printf("FAIL %s:%d: ", __FILE__, __LINE__);                      \
+            printf(__VA_ARGS__);                                             \
+            printf("\n");                                                    \
+        }                                                                    \
+    } while (0)
+
+static void w32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+static void w16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void wf(uint8_t *p, float f) { uint32_t u; memcpy(&u, &f, 4); w32(p, u); }
+
+static uint32_t s_rng = 1;
+static uint32_t rnd(void)
+{
+    s_rng = s_rng * 1103515245u + 12345u;
+    return s_rng >> 16;
+}
+
+/* zlib level 9 of the 2000 bytes rnd() draws from k_alpha: a dynamic-code
+ * block, which the PNG writer never makes but every editor does. */
+static const char k_alpha[] = "eeeeeeettaaoinshr";
+static const uint8_t k_dyn[] = {
+    0x78, 0xda, 0x3d, 0x55, 0xcb, 0x8e, 0xc3, 0x40, 0x08, 0xfb, 0x56, 0x0e,
+    0x48, 0x70, 0x19, 0x24, 0xe0, 0xff, 0xb5, 0xb6, 0x49, 0xb7, 0xab, 0x6d,
+    0x93, 0x0c, 0x4f, 0x63, 0x9c, 0xf5, 0x18, 0x37, 0x6f, 0xf7, 0x74, 0x6f,
+    0x5b, 0x5c, 0xef, 0x73, 0xb3, 0x8a, 0x79, 0xb8, 0xf3, 0xe7, 0xfc, 0x6c,
+    0xf8, 0x7a, 0xce, 0xc2, 0x6e, 0xbc, 0xdc, 0x82, 0x0f, 0x3b, 0x13, 0xd6,
+    0xe3, 0x74, 0x85, 0x3f, 0xae, 0x0b, 0xf6, 0xf0, 0x29, 0x33, 0xdc, 0xe0,
+    0xab, 0xd2, 0xf5, 0x7c, 0x91, 0x22, 0x1e, 0x8c, 0x90, 0x6b, 0x9b, 0x36,
+    0xaf, 0x0c, 0x51, 0xe5, 0x8c, 0x1f, 0xfe, 0x67, 0x37, 0x93, 0x23, 0x34,
+    0x6c, 0xd6, 0x72, 0xbe, 0x93, 0xc2, 0x17, 0x0b, 0xd9, 0x33, 0x45, 0x4e,
+    0xb8, 0x2d, 0x42, 0x0c, 0x83, 0x5b, 0x75, 0x33, 0x24, 0xea, 0x0c, 0xdc,
+    0x23, 0xcf, 0x33, 0xda, 0xad, 0xb3, 0x81, 0x42, 0x65, 0x4c, 0x54, 0x28,
+    0x7b, 0xb6, 0x16, 0x67, 0x31, 0xa8, 0x3d, 0x91, 0x67, 0x18, 0x97, 0x0d,
+    0xeb, 0xb8, 0x9f, 0x9c, 0x8d, 0x28, 0xa0, 0x8c, 0x0d, 0x16, 0x8d, 0x92,
+    0xd4, 0x17, 0xa2, 0x29, 0xbb, 0xe7, 0xb2, 0x45, 0x7c, 0x66, 0x9b, 0x17,
+    0x76, 0xe8, 0xd0, 0xd9, 0x19, 0xd7, 0x97, 0x00, 0xda, 0x35, 0x6d, 0x96,
+    0xb0, 0x89, 0x86, 0x7f, 0x3f, 0x34, 0xee, 0x9b, 0xed, 0x05, 0x48, 0x16,
+    0xa0, 0x59, 0x5f, 0x44, 0xa7, 0x57, 0x65, 0xb6, 0x09, 0x27, 0x83, 0x07,
+    0x50, 0x7a, 0xbd, 0x8d, 0xa4, 0x09, 0x50, 0xce, 0x2a, 0xa3, 0x90, 0xd3,
+    0xb7, 0xc2, 0xdf, 0x9c, 0xe7, 0xe6, 0xe1, 0x92, 0x77, 0x8b, 0x82, 0x59,
+    0x3b, 0x71, 0xb0, 0xc3, 0x75, 0x47, 0xa0, 0x3d, 0x0e, 0xab, 0x9d, 0x69,
+    0xf9, 0xe1, 0x00, 0x99, 0x0b, 0x13, 0xe5, 0x0d, 0xaf, 0x55, 0x7e, 0x05,
+    0x87, 0x65, 0xc2, 0x66, 0x01, 0xa2, 0xb1, 0xf5, 0x17, 0x98, 0xf8, 0xbb,
+    0x26, 0xfd, 0xbd, 0xad, 0x23, 0x89, 0x83, 0x1a, 0x87, 0xd7, 0x3d, 0x71,
+    0x8d, 0x09, 0x40, 0x9b, 0x78, 0x82, 0x9e, 0x16, 0x1c, 0x42, 0x52, 0x8c,
+    0x86, 0x53, 0x41, 0x2c, 0x15, 0x9d, 0x06, 0xb7, 0x9d, 0x0e, 0x3a, 0x12,
+    0xfe, 0x20, 0x73, 0x06, 0x5f, 0x76, 0xb0, 0x3e, 0x4c, 0xeb, 0x65, 0x8f,
+    0x70, 0xc1, 0xac, 0x1c, 0x08, 0xee, 0xf5, 0x62, 0x61, 0xc3, 0xfa, 0x12,
+    0xa6, 0xab, 0x11, 0xd9, 0xa0, 0xda, 0xc0, 0xec, 0x71, 0x4b, 0xa3, 0x4e,
+    0x3e, 0x05, 0x42, 0x0b, 0xee, 0x68, 0x62, 0xa0, 0x75, 0x8b, 0x0a, 0x84,
+    0x96, 0xd1, 0xd9, 0x6f, 0xbd, 0x63, 0x9d, 0x15, 0xf8, 0xf1, 0x5a, 0xf5,
+    0xae, 0x20, 0xf1, 0x03, 0x2a, 0x05, 0x10, 0xfb, 0xcb, 0x4e, 0x57, 0xe1,
+    0xff, 0xf1, 0xc8, 0xbd, 0xca, 0x1f, 0x65, 0x41, 0x63, 0x56, 0x14, 0x87,
+    0xc0, 0xb6, 0x4c, 0x70, 0x1a, 0x41, 0x80, 0x49, 0x85, 0x46, 0xcb, 0x28,
+    0x0c, 0x66, 0x65, 0x00, 0x76, 0x06, 0xed, 0xdd, 0x00, 0x50, 0x17, 0x16,
+    0x61, 0x82, 0x11, 0x86, 0x47, 0x7b, 0x18, 0xbb, 0x28, 0x86, 0x31, 0x9b,
+    0x5f, 0x42, 0x18, 0xbc, 0xe5, 0xb0, 0x77, 0x3e, 0xf2, 0x19, 0x07, 0x20,
+    0x12, 0x82, 0x74, 0x56, 0x6c, 0x57, 0xa5, 0x00, 0x9b, 0x51, 0xa7, 0x5a,
+    0x4f, 0x02, 0xb3, 0x2b, 0x72, 0x13, 0xe9, 0xb5, 0x2f, 0xbe, 0x92, 0x8f,
+    0x6b, 0x77, 0x41, 0x70, 0x41, 0x9f, 0xb0, 0x6c, 0x96, 0xce, 0x33, 0xe0,
+    0x5b, 0x28, 0xf7, 0x05, 0x67, 0xf9, 0x44, 0x01, 0x2d, 0xbe, 0xc2, 0x70,
+    0x58, 0x78, 0x82, 0xa0, 0x70, 0xab, 0x29, 0xc2, 0xcb, 0x19, 0x93, 0x57,
+    0xcd, 0xba, 0xc9, 0xd8, 0x42, 0x31, 0xcb, 0xc8, 0x26, 0x90, 0xd8, 0x99,
+    0xe5, 0xc6, 0xa2, 0xdb, 0xe2, 0x21, 0x27, 0x90, 0x35, 0x27, 0x19, 0xbb,
+    0xb7, 0xaf, 0xa2, 0x00, 0x09, 0x8d, 0x76, 0xf3, 0x5b, 0x46, 0xd7, 0x3a,
+    0x03, 0xc1, 0xdb, 0x7f, 0xee, 0x0f, 0xec, 0x0a, 0x04, 0xc2, 0x1f, 0x50,
+    0x01, 0x9c, 0xce, 0xce, 0x8e, 0x2c, 0x38, 0xc4, 0xe3, 0x42, 0xa9, 0xc0,
+    0xa1, 0x25, 0x3e, 0xa3, 0x9a, 0x09, 0x79, 0x9c, 0x70, 0x75, 0xd4, 0x9b,
+    0x46, 0xd0, 0x11, 0x2e, 0xc3, 0xba, 0x98, 0xb8, 0x39, 0xee, 0x29, 0xcc,
+    0x10, 0x08, 0xd5, 0x4b, 0xb5, 0x32, 0x0a, 0xe0, 0xe4, 0xd9, 0x1e, 0x83,
+    0x16, 0x04, 0x77, 0x06, 0xe7, 0x2e, 0xf2, 0x18, 0x68, 0x3c, 0x92, 0x45,
+    0xeb, 0x10, 0x90, 0x25, 0x6c, 0x2d, 0xea, 0x37, 0xc6, 0x19, 0x81, 0x46,
+    0x42, 0x3e, 0xa9, 0x05, 0x92, 0x69, 0xc1, 0x30, 0xb5, 0x96, 0x78, 0x01,
+    0x37, 0xed, 0x16, 0x4a, 0xa1, 0x76, 0x7e, 0xd3, 0xe5, 0x3e, 0x02, 0x8e,
+    0x44, 0xd3, 0x58, 0x44, 0xb1, 0xe5, 0x9d, 0x2c, 0xb2, 0x48, 0x30, 0x96,
+    0x70, 0x88, 0x58, 0x09, 0xc8, 0x7b, 0xfc, 0x18, 0x1a, 0xd9, 0xa5, 0x81,
+    0xe1, 0x7a, 0xa2, 0xc8, 0x01, 0x48, 0x9e, 0xdf, 0xf2, 0x88, 0xef, 0xfe,
+    0x93, 0xdb, 0x15, 0x4b, 0x4f, 0xc4, 0x39, 0xd9, 0xe4, 0x3d, 0x90, 0x31,
+    0x11, 0xe6, 0x68, 0x4e, 0x21, 0x51, 0x4b, 0x75, 0x42, 0x0c, 0x45, 0x44,
+    0x97, 0x80, 0xa4, 0x20, 0x9a, 0x0c, 0x05, 0xce, 0xbc, 0x14, 0x12, 0x3a,
+    0x5e, 0x21, 0xc0, 0xdd, 0xb1, 0x6f, 0x5a, 0x30, 0x81, 0x37, 0x5a, 0x94,
+    0xc6, 0x0e, 0x90, 0xcb, 0x05, 0x9b, 0xd6, 0xd4, 0x1f, 0xb5, 0xb8, 0x38,
+    0x08, 0x5c, 0x07, 0x87, 0x4c, 0xd5, 0xff, 0x54, 0x60, 0xa9, 0x71, 0xdf,
+    0xde, 0x1e, 0x2f, 0xb0, 0x88, 0xd5, 0xf6, 0xbd, 0x2c, 0x42, 0x02, 0xa2,
+    0xdd, 0x8b, 0x60, 0xb3, 0x3b, 0x20, 0x6b, 0x2a, 0x6b, 0x9d, 0xc4, 0xdc,
+    0x7a, 0x49, 0xab, 0xd2, 0xb8, 0x3b, 0x90, 0x7b, 0x1d, 0x9e, 0x5e, 0xc7,
+    0x03, 0x73, 0x70, 0x56, 0x85, 0x51, 0xd8, 0xd7, 0x30, 0xb4, 0x26, 0x57,
+    0x9b, 0x03, 0xf0, 0xf9, 0x9a, 0x69, 0x28, 0xcc, 0x92, 0xf0, 0x48, 0xce,
+    0x15, 0xfd, 0x52, 0x7e, 0xb2, 0xad, 0x79, 0x71, 0x40, 0xb4, 0x8c, 0x86,
+    0x96, 0xf8, 0xbd, 0x05, 0xd4, 0xae, 0x4b, 0xfc, 0x09, 0x27, 0x62, 0xb4,
+    0x25, 0x89, 0xa1, 0x5d, 0x27, 0xf8, 0x7a, 0xab, 0xa0, 0xae, 0x84, 0xce,
+    0x33, 0x1e, 0x92, 0xb4, 0x64, 0xd3, 0x42, 0x6c, 0x22, 0x23, 0xc7, 0x86,
+    0xea, 0x59, 0xdc, 0x27, 0x91, 0x0e, 0x61, 0xe8, 0x27, 0xe1, 0x3c, 0x2d,
+    0xd2, 0x2f, 0x1a, 0xb9, 0x77, 0x89, 0x44, 0x7f, 0xfb, 0x0f, 0x6b, 0xb5,
+    0x38, 0xa1,
+};
+
+static void test_inflate(void)
+{
+    uint8_t want[2000], *out = NULL;
+    size_t n = 0, i;
+
+    s_rng = 1;
+    for (i = 0; i < sizeof want; i++)
+        want[i] = (uint8_t)k_alpha[rnd() % 17];
+    CHECK((k_dyn[2] >> 1 & 3) == 2, "fixture is a dynamic block");
+    CHECK(zinflate(k_dyn, sizeof k_dyn, &out, &n), "dynamic block inflates");
+    CHECK(n == sizeof want && out && !memcmp(out, want, n), "dynamic bytes");
+    free(out);
+    CHECK(!zinflate(k_dyn, sizeof k_dyn / 2, &out, &n), "truncated refused");
+    free(out);
+}
+
+static void test_png(void)
+{
+    static const uint32_t dims[][2] = { { 1, 1 }, { 3, 7 }, { 64, 64 },
+                                        { 256, 8 } };
+    size_t d;
+
+    for (d = 0; d < sizeof dims / sizeof dims[0]; d++) {
+        uint32_t w = dims[d][0], h = dims[d][1], bw = 0, bh = 0, i;
+        uint8_t *rgba = (uint8_t *)malloc((size_t)w * h * 4), *back = NULL;
+        abuf_t png = { 0 };
+        char why[64] = "";
+
+        /* Half noise, half flat: both of the matcher's paths. */
+        for (i = 0; i < w * h * 4; i++)
+            rgba[i] = (uint8_t)(i < w * h * 2 ? rnd() : (i / 4) % 5 * 40);
+        CHECK(png_write(&png, rgba, w, h), "png_write %ux%u", w, h);
+        CHECK(png_read(png.p, png.n, &back, &bw, &bh, why, sizeof why),
+              "png_read %ux%u: %s", w, h, why);
+        CHECK(back && bw == w && bh == h && !memcmp(back, rgba, (size_t)w * h * 4),
+              "png round trip %ux%u", w, h);
+        free(back);
+        back = NULL;
+        png.p[20] ^= 1;                 /* width, under the CRC we ignore   */
+        if (png.n > 60) {
+            png.p[png.n - 20] ^= 0xff;  /* inside IDAT                      */
+            CHECK(!png_read(png.p, png.n, &back, &bw, &bh, why, sizeof why) ||
+                      bw != w,
+                  "a damaged PNG is not read as the original");
+        }
+        free(back);
+        abuf_free(&png);
+        free(rgba);
+    }
+}
+
+/* A texture object: header, palette if any, texels from rnd(). */
+static uint8_t *make_tex(uint32_t fmt, uint32_t lod_large, uint32_t lod_small,
+                         uint32_t aspect, size_t *n, tex_info_t *t)
+{
+    tex_info_t probe;
+    uint8_t *obj;
+    uint32_t w, h;
+    size_t i, texels = 0, pal;
+
+    memset(&probe, 0, sizeof probe);
+    probe.lod_large = lod_large;
+    probe.aspect = aspect;
+    tex_level_dims(&probe, 0, &w, &h);
+    for (i = lod_large; i <= lod_small; i++) {
+        uint32_t lw, lh;
+        probe.lod_large = (uint32_t)i;
+        tex_level_dims(&probe, 0, &lw, &lh);
+        texels += (size_t)lw * lh * fmt_bpp(fmt);
+    }
+    pal = fmt_paletted(fmt) ? 1024 : 0;
+    *n = 0x28 + pal + texels;
+    obj = (uint8_t *)calloc(1, *n);
+    w32(obj, (uint32_t)(*n - 4) | (uint32_t)'T' << 24);
+    w32(obj + 0x10, fmt);
+    w32(obj + 0x14, w);
+    w32(obj + 0x18, h);
+    w32(obj + 0x1c, lod_large);
+    w32(obj + 0x20, lod_small);
+    w32(obj + 0x24, aspect);
+    for (i = 0; i < 256 && pal; i++)    /* distinct colours                 */
+        w32(obj + 0x28 + 4 * i, 0xff000000u | (uint32_t)(i * 0x010307u & 0xffffffu));
+    for (i = 0x28 + pal; i < *n; i++)
+        obj[i] = (uint8_t)rnd();
+    CHECK(tex_parse(obj, *n, t), "parse fmt %u", fmt);
+    return obj;
+}
+
+static void test_textures(void)
+{
+    static const uint32_t fmts[] = { TEX_RGB_332, TEX_A_8, TEX_I_8, TEX_AI_44,
+                                     TEX_P_8, TEX_ARGB_8332, TEX_RGB_565,
+                                     TEX_ARGB_1555, TEX_ARGB_4444, TEX_AI_88,
+                                     TEX_AP_88 };
+    size_t f;
+
+    for (f = 0; f < sizeof fmts / sizeof fmts[0]; f++) {
+        uint32_t asp;
+
+        for (asp = 0; asp <= 6; asp += 3) {
+            tex_info_t t;
+            size_t n;
+            uint8_t *obj = make_tex(fmts[f], 3, 8, asp, &n, &t);
+            uint8_t *rgba = (uint8_t *)malloc((size_t)t.w * t.h * 4);
+            uint8_t *rgba2 = (uint8_t *)malloc((size_t)t.w * t.h * 4);
+            uint8_t *tx = (uint8_t *)malloc(t.texel_bytes);
+            size_t lvl0 = (size_t)t.w * t.h * t.bpp;
+
+            CHECK(t.levels == 6, "fmt %u levels %u", fmts[f], t.levels);
+            CHECK(tex_decode(&t, obj, n, rgba), "decode fmt %u", fmts[f]);
+            /* Unedited: the game's own texels come back exactly. */
+            CHECK(tex_encode(&t, obj, n, rgba, tx), "encode fmt %u", fmts[f]);
+            CHECK(!memcmp(tx, obj + t.texel_off, lvl0),
+                  "fmt %u aspect %u unedited level 0 is the original", fmts[f], asp);
+            /* Edited: whatever is written decodes to what was asked, to the
+             * format's precision; re-encoding that is stable. */
+            memset(rgba, 0x80, 4);
+            CHECK(tex_encode(&t, obj, n, rgba, tx), "encode edited fmt %u", fmts[f]);
+            memcpy(obj + t.texel_off, tx, t.texel_bytes);
+            CHECK(tex_decode(&t, obj, n, rgba2), "decode edited fmt %u", fmts[f]);
+            CHECK(!memcmp(rgba + 4, rgba2 + 4, (size_t)t.w * t.h * 4 - 4),
+                  "fmt %u: the untouched texels survive an edit", fmts[f]);
+            CHECK(!tex_parse(obj, n - 1, &t), "fmt %u short object refused", fmts[f]);
+            free(obj);
+            free(rgba);
+            free(rgba2);
+            free(tx);
+        }
+    }
+    {
+        tex_info_t t;
+        size_t n;
+        uint8_t *obj = make_tex(TEX_RGB_565, 2, 2, 2, &n, &t);
+
+        CHECK(t.w == 64 && t.h == 32, "aspect 2 is 2:1 (%ux%u)", t.w, t.h);
+        w32(obj + 0x10, 1);             /* YIQ: not one this reads          */
+        CHECK(!tex_parse(obj, n, &t), "unknown format refused");
+        free(obj);
+    }
+}
+
+/* One group, one batch, two triangles over four vertices, one material
+ * textured through a reference. The second triangle's stored normal points
+ * against its corner order, so it is written the other way round. */
+static void test_model(void)
+{
+    enum { HDR = 17 * 4, GRP = 0xcc, BAT = GRP + 196, POLY = BAT + 12,
+           MAT = POLY + 2 * 48, VERT = MAT + 44, UV = VERT + 4 * 24,
+           END = UV + 4 * 8 };
+    uint8_t obj[4 + END], refs[2 * 16];
+    uint8_t *b = obj + 4;
+    abuf_t o = { 0 }, m = { 0 };
+    static const float v[4][3] = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 },
+                                   { 1, 1, 0 } };
+    char names[4][R2_NAME_LEN + 1];
+    int i;
+
+    memset(obj, 0, sizeof obj);
+    memset(refs, 0, sizeof refs);
+    w32(obj, END | (uint32_t)'G' << 24);
+    w32(b + 4, 1);                      /* groups                           */
+    w32(b + 8, 1);                      /* materials                        */
+    w32(b + 12, 2);                     /* polygons                         */
+    w32(b + 20, 4);                     /* vertices                         */
+    w32(b + 24, 4);                     /* UVs                              */
+    w32(b + 40, GRP);
+    w32(b + 48, POLY);
+    w32(b + 52, MAT);
+    w32(b + 56, VERT);
+    w32(b + 60, UV);
+    w32(b + GRP, 7);                    /* group id                         */
+    w32(b + GRP + 4, 1);
+    w32(b + GRP + 8, BAT);
+    w32(b + BAT, 2);
+    w32(b + BAT + 4, POLY);
+    w32(b + BAT + 8, MAT);
+    w16(b + MAT + 2, 0);                /* UV range 0..3                    */
+    w32(b + MAT + 4, 4);
+    for (i = 0; i < 4; i++) {
+        wf(b + VERT + 24 * i, v[i][0]);
+        wf(b + VERT + 24 * i + 4, v[i][1]);
+        wf(b + VERT + 24 * i + 8, v[i][2]);
+        wf(b + UV + 8 * i, v[i][0]);
+        wf(b + UV + 8 * i + 4, v[i][1]);
+    }
+    /* Game z is negated on export, so a game normal of -z is +z in the OBJ,
+     * which is what corners 0,1,2 face there. */
+    wf(b + POLY + 24, -1.0f);
+    w16(b + POLY + 28, 0); w16(b + POLY + 32, 0);
+    w16(b + POLY + 34, 1); w16(b + POLY + 38, 1);
+    w16(b + POLY + 40, 2); w16(b + POLY + 44, 2);
+    /* Corners 1,2,3 face +z too, but this one says the other side. */
+    wf(b + POLY + 48 + 24, 1.0f);
+    w16(b + POLY + 48 + 28, 1); w16(b + POLY + 48 + 32, 1);
+    w16(b + POLY + 48 + 34, 3); w16(b + POLY + 48 + 38, 3);
+    w16(b + POLY + 48 + 40, 2); w16(b + POLY + 48 + 44, 2);
+    memcpy(refs, "TBBTESTTX10", 11);
+    w32(refs + 12, MAT + 20);
+    w32(refs + 16 + 12, POLY);          /* an unnamed fixup is ignored      */
+
+    CHECK(model_materials(obj, sizeof obj, refs, 2, names, 4) == 1, "one material");
+    CHECK(!strcmp(names[0], "TBBTESTTX10"), "material texture '%s'", names[0]);
+    CHECK(model_to_obj(obj, sizeof obj, refs, 2, "GBBTEST_AH0", "t.mtl",
+                       mtl_tex_path_test, NULL, &o, &m), "model converts");
+    abuf_put(&o, "", 1);
+    abuf_put(&m, "", 1);
+    CHECK(strstr((char *)o.p, "mtllib t.mtl\n") != NULL, "mtllib");
+    CHECK(strstr((char *)o.p, "v 1 1 -0\n") || strstr((char *)o.p, "v 1 1 0\n"),
+          "vertex 3:\n%s", (char *)o.p);
+    CHECK(strstr((char *)o.p, "vt 1 0\n") != NULL, "v is flipped for an image");
+    CHECK(strstr((char *)o.p, "g group7\n") != NULL, "group named by id");
+    CHECK(strstr((char *)o.p, "usemtl m0_TBBTESTTX10\n") != NULL, "usemtl");
+    CHECK(strstr((char *)o.p, "f 1/1/1 2/2/1 3/3/1\n") != NULL,
+          "agreeing triangle kept:\n%s", (char *)o.p);
+    CHECK(strstr((char *)o.p, "f 2/2/2 3/3/2 4/4/2\n") != NULL,
+          "disagreeing triangle turned round:\n%s", (char *)o.p);
+    CHECK(strstr((char *)m.p, "map_Kd tex/TBBTESTTX10.png\n") != NULL,
+          "map_Kd:\n%s", (char *)m.p);
+    /* Back again, unedited: the same model. */
+    {
+        model_built_t mb;
+        abuf_t o2 = { 0 }, m2 = { 0 };
+        char why[160];
+
+        if (!model_from_obj(obj, sizeof obj, refs, 2, (char *)o.p, o.n - 1, &mb,
+                            why, sizeof why)) {
+            CHECK(0, "unedited OBJ rebuilds: %s", why);
+            return;
+        }
+        CHECK(mb.nref == 4, "refs: two batch fixups, the texture, the other fixup (%u)",
+              mb.nref);
+        CHECK(model_to_obj(mb.obj, mb.obj_n, mb.refs, mb.nref, "GBBTEST_AH0",
+                           "t.mtl", mtl_tex_path_test, NULL, &o2, &m2),
+              "rebuilt model converts");
+        abuf_put(&o2, "", 1);
+        CHECK(strstr((char *)o2.p, "f 1/1/1 2/2/1 3/3/1\n") &&
+              strstr((char *)o2.p, "f 2/2/2 3/3/2 4/4/2\n"),
+              "same faces, same fronts:\n%s", (char *)o2.p);
+        CHECK(rd32(mb.obj) >> 24 == 'G' && (rd32(mb.obj) & 0xffffff) == mb.obj_n - 4,
+              "object header carries the new size");
+        model_built_free(&mb);
+        abuf_free(&o2);
+        abuf_free(&m2);
+    }
+    /* As Blender writes it: renumbered, a quad, an object line, a suffixed
+     * material, and a new triangle above in a group of its own. */
+    {
+        static const char blender[] =
+            "# Blender\no GBBTEST_AH0_group7\n"
+            "v 1 1 -0\nv 0 0 -0\nv 1 0 -0\nv 0 1 -0\nv 0.5 0.5 -2\n"
+            "vt 1 0\nvt 0 1\nvt 1 1\nvt 0 0\n"
+            "usemtl m0_TBBTESTTX10.001\n"
+            "f 2/2 3/3 1/1 4/4\n"
+            "o ball\nf 2/2 3/3 5/1\n";
+        model_built_t mb;
+        abuf_t o2 = { 0 }, m2 = { 0 };
+        char why[160];
+        const uint8_t *nbase;
+
+        if (!model_from_obj(obj, sizeof obj, refs, 2, blender, sizeof blender - 1,
+                            &mb, why, sizeof why)) {
+            CHECK(0, "Blender's OBJ rebuilds: %s", why);
+            return;
+        }
+        nbase = mb.obj + 4;
+        CHECK(rd32(nbase + 12) == 3 && rd32(nbase + 20) == 5,
+              "3 faces over 5 vertices (%u, %u)", rd32(nbase + 12), rd32(nbase + 20));
+        CHECK(rd32(nbase + 16) == 1, "the new face joins the batch of its material");
+        /* The new vertex reaches the group's bounds: z -2 in the OBJ is +2. */
+        CHECK(rdf(nbase + GRP + 12 + 8) > 0.5f, "group bounds grew (cz %g)",
+              rdf(nbase + GRP + 12 + 8));
+        CHECK(model_to_obj(mb.obj, mb.obj_n, mb.refs, mb.nref, "GBBTEST_AH0",
+                           "t.mtl", NULL, NULL, &o2, &m2), "it converts back");
+        abuf_put(&o2, "", 1);
+        CHECK(strstr((char *)o2.p, "v 0.5 0.5 -2\n") != NULL, "new vertex kept");
+        model_built_free(&mb);
+        abuf_free(&o2);
+        abuf_free(&m2);
+    }
+    {
+        model_built_t mb;
+        char why[160] = "";
+        static const char bad[] = "v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl m5_X\nf 1 2 3\n";
+        CHECK(!model_from_obj(obj, sizeof obj, refs, 2, bad, sizeof bad - 1, &mb,
+                              why, sizeof why) && strstr(why, "material"),
+              "a material the model lacks is refused: %s", why);
+    }
+    abuf_free(&o);
+    abuf_free(&m);
+
+    /* A vertex index past the table is refused, not read. */
+    w16(b + POLY + 28, 9);
+    CHECK(!model_to_obj(obj, sizeof obj, refs, 2, "x", "x.mtl", NULL, NULL,
+                        &o, &m), "out-of-range vertex refused");
+    abuf_free(&o);
+    abuf_free(&m);
+    w32(b + 56, 0xfffffff0u);
+    CHECK(model_materials(obj, sizeof obj, refs, 2, names, 4) < 0,
+          "a table outside the object refused");
+}
+
+static void test_places(void)
+{
+    static const struct { const char *name, *cat, *grp; } r2[] = {
+        { "GBBBANSHUP2", "boats", "Banshee" },
+        { "TBBDTIDDM10", "boats", "Tidal Blade" },
+        { "TBBEXHABU54", "boats", "Common" },
+        { "S_SMIDWLOA0", "boats", "Midway" },
+        { "TXTTUBEGL40", "tracks", "Thunder Park" },
+        { "MZTBLDG__16", "tracks", "Hydro Speedway" },
+        { "TJXWATER_10", "tracks", "Lost Island" },
+        { "T_FSHARK_10", "shared", "Common" },
+        { "GWWHISCSPH0", "menus", "Menus" },
+        { "THWHUD_MP60", "hud", "HUD" },
+        { "M2WSANDRD20", "attract", "Attract" },
+        { "TQ_UNKNOWN0", "other", "Unsorted" },
+    };
+    static const struct { const char *file, *cat, *grp; } csh[] = {
+        { "SAMAZAA0.CSH", "tracks", "Lost Island" },
+        { "SLOO1AA0.CSH", "tracks", "Thunder Park" },
+        { "SBANSAA0.CSH", "boats", "Banshee" },
+        { "SSEC3AA0.CSH", "boats", "Secret 3" },
+        { "SCOMMAA0.CSH", "shared", "Common" },
+        { "SWRAPAA0.CSH", "menus", "Menus" },
+        { "SDIAGAA0.CSH", "other", "Diagnostics" },
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof r2 / sizeof r2[0]; i++) {
+        asset_place_t p;
+        asset_place_r2(r2[i].name, &p);
+        CHECK(!strcmp(p.category, r2[i].cat) && !strcmp(p.group, r2[i].grp),
+              "%s -> %s/%s", r2[i].name, p.category, p.group);
+    }
+    for (i = 0; i < sizeof csh / sizeof csh[0]; i++) {
+        asset_place_t p;
+        asset_place_csh(csh[i].file, &p);
+        CHECK(!strcmp(p.category, csh[i].cat) && !strcmp(p.group, csh[i].grp),
+              "%s -> %s/%s", csh[i].file, p.category, p.group);
+    }
+}
+
+static void test_sounds(void)
+{
+    uint8_t bank[16 + 8 + 6 + 10];
+    csh_info_t c;
+    size_t off, len;
+    abuf_t w = { 0 };
+    int16_t pcm[3] = { 1, -2, 32767 };
+    uint8_t eng[8 + 6];
+
+    memset(bank, 0, sizeof bank);
+    memcpy(bank, "CASH", 4);
+    w32(bank + 12, 2);
+    w32(bank + 16, 6);
+    w32(bank + 20, 10);
+    CHECK(csh_parse(bank, sizeof bank, &c) && c.count == 2, "bank parses");
+    CHECK(c.data_off == 24, "sounds at the end (%u)", (unsigned)c.data_off);
+    CHECK(csh_sound(bank, sizeof bank, &c, 1, &off, &len) && off == 30 &&
+          len == 10, "second sound at %u+%u", (unsigned)off, (unsigned)len);
+    w32(bank + 20, 1000);
+    CHECK(!csh_parse(bank, sizeof bank, &c), "lengths past the file refused");
+
+    wav_write(&w, pcm, 3, CSH_RATE);
+    CHECK(w.n == 44 + 6 && !memcmp(w.p, "RIFF", 4) && rd32(w.p + 24) == CSH_RATE &&
+          rd16(w.p + 44 + 4) == 0x7fff, "wav header and samples");
+    abuf_free(&w);
+
+    memset(eng, 0, sizeof eng);
+    w32(eng + 4, 5);                    /* an odd count rounds down         */
+    CHECK(engine_pcm(eng, sizeof eng, &off, &len) && off == 8 && len == 4,
+          "engine pcm %u+%u", (unsigned)off, (unsigned)len);
+    /* The key is FNV-1a 64, the hash sound_mods.c matches on. */
+    CHECK(snd_key("", 0) == 14695981039346656037ULL, "empty key");
+    CHECK(snd_key("a", 1) == 0xaf63dc4c8601ec8cULL, "key of 'a'");
+}
+
+static const char *mtl_tex_path_test(void *ctx, const char *name)
+{
+    static char buf[64];
+    (void)ctx;
+    snprintf(buf, sizeof buf, "tex/%s.png", name);
+    return buf;
+}
+
+int main(void)
+{
+    test_inflate();
+    test_png();
+    test_textures();
+    test_model();
+    test_places();
+    test_sounds();
+    printf("asset codec: %d passed, %d failed\n", s_pass, s_fail);
+    return s_fail != 0;
+}

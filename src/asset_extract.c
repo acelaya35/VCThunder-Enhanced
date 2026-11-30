@@ -1,0 +1,553 @@
+/* asset_extract.c -- `VCThunder.exe extract`: the game's assets as files.
+ * SPDX-License-Identifier: MIT.  Copyright (c) 2026 VCThunder contributors.
+ *
+ * Reads the imported game (its HT.R2 and CSH sound banks, never the running
+ * process) and writes every texture as a PNG, every model as an OBJ with its
+ * MTL, and every sound as a WAV at the rate the game plays it, into
+ *
+ *   <mods_dir>\hydro\<category>\<group>\{textures,models,sounds}\
+ *
+ * where the category is tracks, boats, shared, menus, hud, attract or other
+ * and the group is a track's or a boat's name as the game shows it. A model's
+ * MTL points at its textures wherever they were filed, so an OBJ opens
+ * textured in Blender as it is.
+ *
+ * Nothing written here may be committed: it is the user's own copy of the
+ * game, under mods\, which .gitignore keeps out.
+ *
+ * An existing file is never overwritten, because it may be an edit; --force
+ * writes everything again. manifest.txt records each file as written (size
+ * and time), which is how the loader tells an edited file from one that is
+ * still the game's own and skips the latter.
+ */
+#include "vcthunder.h"
+#include "asset_codec.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MANIFEST     "manifest.txt"
+#define MANIFEST_TAG "# VCThunder asset export 1"
+
+typedef struct {
+    char   rel[MAX_PATH];
+    char   line[MAX_PATH + 96];
+} man_line_t;
+
+typedef struct {
+    char        root[MAX_PATH];          /* <mods_dir>\hydro                */
+    int         force;
+    man_line_t *old;                     /* the previous manifest           */
+    size_t      nold;
+    abuf_t      man;                     /* the new one                     */
+    unsigned    wrote[3], kept[3], failed;
+    volatile LONG *percent;              /* for the launcher, or NULL       */
+} xt_t;
+
+enum { K_TEX, K_MODEL, K_SND };
+static const char *const k_kind[3] = { "tex", "model", "snd" };
+
+/* A path, or 0 when it would not fit: every caller treats that as a
+ * failure rather than use a cut-off name. */
+static int pathf(char *out, size_t sz, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+static int pathf(char *out, size_t sz, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+
+    va_start(ap, fmt);
+    n = vsnprintf(out, sz, fmt, ap);
+    va_end(ap);
+    return n >= 0 && (size_t)n < sz;
+}
+
+/* ---- files -------------------------------------------------------------- */
+static void make_dirs(const char *path)
+{
+    char buf[MAX_PATH];
+    size_t i;
+
+    pathf(buf, sizeof buf, "%s", path);
+    for (i = 1; buf[i]; i++)
+        if (buf[i] == '\\' || buf[i] == '/') {
+            char c = buf[i];
+            buf[i] = '\0';
+            if (!(i == 2 && buf[1] == ':'))
+                CreateDirectoryA(buf, NULL);
+            buf[i] = c;
+        }
+    CreateDirectoryA(buf, NULL);
+}
+
+static int stat_file(const char *path, uint64_t *size, uint64_t *mtime)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a;
+
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &a) ||
+        (a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        return 0;
+    *size = (uint64_t)a.nFileSizeHigh << 32 | a.nFileSizeLow;
+    *mtime = (uint64_t)a.ftLastWriteTime.dwHighDateTime << 32 |
+             a.ftLastWriteTime.dwLowDateTime;
+    return 1;
+}
+
+static int write_file(const char *path, const void *p, size_t n)
+{
+    HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD done = 0;
+    int ok;
+
+    if (h == INVALID_HANDLE_VALUE)
+        return 0;
+    ok = WriteFile(h, p, (DWORD)n, &done, NULL) && done == n;
+    CloseHandle(h);
+    if (!ok)
+        DeleteFileA(path);
+    return ok;
+}
+
+/* The whole file, or NULL. */
+static uint8_t *read_file(const char *path, size_t *n)
+{
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                           OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    LARGE_INTEGER sz;
+    uint8_t *p = NULL;
+    size_t got = 0;
+
+    if (h == INVALID_HANDLE_VALUE)
+        return NULL;
+    if (GetFileSizeEx(h, &sz) && sz.QuadPart > 0 &&
+        sz.QuadPart < 1024LL * 1024 * 1024 &&
+        (p = (uint8_t *)malloc((size_t)sz.QuadPart)) != NULL) {
+        while (got < (size_t)sz.QuadPart) {
+            DWORD want = (DWORD)((size_t)sz.QuadPart - got > (1u << 24)
+                                     ? (1u << 24) : (size_t)sz.QuadPart - got);
+            DWORD did = 0;
+            if (!ReadFile(h, p + got, want, &did, NULL) || !did)
+                break;
+            got += did;
+        }
+        if (got != (size_t)sz.QuadPart) {
+            free(p);
+            p = NULL;
+        }
+    }
+    CloseHandle(h);
+    *n = got;
+    return p;
+}
+
+/* ---- manifest ----------------------------------------------------------- */
+static void manifest_load(xt_t *x)
+{
+    char path[MAX_PATH];
+    size_t n, cap = 0;
+    char *text, *line, *next;
+
+    pathf(path, sizeof path, "%s\\" MANIFEST, x->root);
+    text = (char *)read_file(path, &n);
+    if (!text)
+        return;
+    text = (char *)realloc(text, n + 1);
+    if (!text)
+        return;
+    text[n] = '\0';
+    for (line = text; line && *line; line = next) {
+        char *tab;
+        int fields = 0;
+
+        next = strchr(line, '\n');
+        if (next)
+            *next++ = '\0';
+        if (line[0] == '#' || !line[0])
+            continue;
+        /* kind key size mtime rel */
+        for (tab = line; (tab = strchr(tab, '\t')) != NULL; tab++)
+            fields++;
+        if (fields != 4)
+            continue;
+        if (x->nold == cap) {
+            man_line_t *g;
+            cap = cap ? cap * 2 : 1024;
+            g = (man_line_t *)realloc(x->old, cap * sizeof *g);
+            if (!g)
+                break;
+            x->old = g;
+        }
+        tab = strrchr(line, '\t');
+        pathf(x->old[x->nold].rel, MAX_PATH, "%s", tab + 1);
+        pathf(x->old[x->nold].line, sizeof x->old[0].line, "%s", line);
+        x->nold++;
+    }
+    free(text);
+}
+
+static const man_line_t *manifest_old(const xt_t *x, const char *rel)
+{
+    size_t i;
+
+    for (i = 0; i < x->nold; i++)
+        if (!_stricmp(x->old[i].rel, rel))
+            return &x->old[i];
+    return NULL;
+}
+
+/* rel is under the root, with backslashes. Writes the file unless it is
+ * there already (and not forced), and records it. */
+static void emit(xt_t *x, int kind, const char *key, const char *rel,
+                 const void *p, size_t n)
+{
+    char path[MAX_PATH];
+    uint64_t size, mtime;
+    if (!pathf(path, sizeof path, "%s\\%s", x->root, rel)) {
+        x->failed++;
+        return;
+    }
+    if (!x->force && stat_file(path, &size, &mtime)) {
+        const man_line_t *m = manifest_old(x, rel);
+
+        /* Kept, edited or not; its old line still says what was written. */
+        if (m)
+            abuf_printf(&x->man, "%s\n", m->line);
+        x->kept[kind]++;
+        return;
+    }
+    {
+        char dir[MAX_PATH];
+        char *slash;
+
+        pathf(dir, sizeof dir, "%s", path);
+        slash = strrchr(dir, '\\');
+        if (slash) {
+            *slash = '\0';
+            make_dirs(dir);
+        }
+    }
+    if (!write_file(path, p, n) || !stat_file(path, &size, &mtime)) {
+        x->failed++;
+        return;
+    }
+    abuf_printf(&x->man, "%s\t%s\t%llu\t%llu\t%s\n", k_kind[kind], key,
+                (unsigned long long)size, (unsigned long long)mtime, rel);
+    x->wrote[kind]++;
+}
+
+static void place_dir(char *out, size_t sz, const asset_place_t *pl,
+                      const char *kind)
+{
+    pathf(out, sz, "%s\\%s\\%s", pl->category, pl->group, kind);
+}
+
+/* ---- the archive -------------------------------------------------------- */
+static const char *mtl_tex_path(void *ctx, const char *name)
+{
+    static char buf[MAX_PATH];
+    asset_place_t pl;
+
+    (void)ctx;
+    asset_place_r2(name, &pl);
+    /* Every model sits three folders down, as every texture does. */
+    pathf(buf, sizeof buf, "../../../%s/%s/textures/%s.png", pl.category,
+             pl.group, name);
+    return buf;
+}
+
+static void do_texture(xt_t *x, const r2_entry_t *e, const uint8_t *obj,
+                       size_t n, const char *dir)
+{
+    tex_info_t t;
+    uint8_t *rgba;
+    abuf_t png = { 0 };
+    char rel[MAX_PATH];
+
+    if (!tex_parse(obj, n, &t)) {
+        printf("  skipped %s: texture format %u is not one this reads\n",
+               e->name, t.fmt);
+        x->failed++;
+        return;
+    }
+    rgba = (uint8_t *)malloc((size_t)t.w * t.h * 4);
+    if (rgba && tex_decode(&t, obj, n, rgba) &&
+        png_write(&png, rgba, t.w, t.h)) {
+        if (pathf(rel, sizeof rel, "%s\\%s.png", dir, e->name))
+            emit(x, K_TEX, e->name, rel, png.p, png.n);
+        else
+            x->failed++;
+    } else {
+        x->failed++;
+    }
+    abuf_free(&png);
+    free(rgba);
+}
+
+static void do_model(xt_t *x, const r2_entry_t *e, const uint8_t *obj,
+                     size_t n, const uint8_t *refs, const char *dir)
+{
+    abuf_t o = { 0 }, m = { 0 };
+    char rel[MAX_PATH], mtl[64];
+
+    pathf(mtl, sizeof mtl, "%s.mtl", e->name);
+    if (model_to_obj(obj, n, refs, e->nref, e->name, mtl, mtl_tex_path, NULL,
+                     &o, &m)) {
+        if (pathf(rel, sizeof rel, "%s\\%s.obj", dir, e->name))
+            emit(x, K_MODEL, e->name, rel, o.p, o.n);
+        if (pathf(rel, sizeof rel, "%s\\%s", dir, mtl))
+            emit(x, K_MODEL, e->name, rel, m.p, m.n);
+    } else {
+        printf("  skipped model %s: its tables do not fit in it\n", e->name);
+        x->failed++;
+    }
+    abuf_free(&o);
+    abuf_free(&m);
+}
+
+static void do_sound(xt_t *x, const char *stem, const uint8_t *pcm,
+                     size_t bytes, uint32_t rate, const char *dir)
+{
+    abuf_t w = { 0 };
+    char rel[MAX_PATH], key[17];
+    int16_t *s = (int16_t *)malloc(bytes ? bytes : 2);
+    size_t i;
+
+    if (!s) {
+        x->failed++;
+        return;
+    }
+    for (i = 0; i < bytes / 2; i++)
+        s[i] = (int16_t)(pcm[2 * i] | pcm[2 * i + 1] << 8);
+    pathf(key, sizeof key, "%016llx",
+             (unsigned long long)snd_key(pcm, bytes));
+    wav_write(&w, s, (uint32_t)(bytes / 2), rate);
+    if (!w.oom && pathf(rel, sizeof rel, "%s\\%s_%s.wav", dir, stem, key))
+        emit(x, K_SND, key, rel, w.p, w.n);
+    else
+        x->failed++;
+    abuf_free(&w);
+    free(s);
+}
+
+static int do_r2(xt_t *x, const char *game_dir)
+{
+    char path[MAX_PATH], dir[MAX_PATH];
+    uint8_t *f;
+    size_t n;
+    uint32_t dir_off, count, i, last = 101;
+
+    pathf(path, sizeof path, "%s\\HT.R2", game_dir);
+    f = read_file(path, &n);
+    if (!f) {
+        printf("Cannot read %s. Import the game first (VCThunder.exe import).\n",
+               path);
+        return 0;
+    }
+    if (!r2_header(f, n, &dir_off, &count) ||
+        (uint64_t)dir_off + (uint64_t)count * R2_DIRENT_SIZE > n) {
+        printf("%s is not an archive this reads.\n", path);
+        free(f);
+        return 0;
+    }
+    printf("Reading %u assets from %s\n", count, path);
+    for (i = 0; i < count; i++) {
+        r2_entry_t e;
+        const uint8_t *obj;
+        size_t on;
+        asset_place_t pl;
+        unsigned pct = (unsigned)((uint64_t)i * 100 / count);
+
+        if (pct != last) {
+            last = pct;
+            printf("\r  %u%%", pct);
+            fflush(stdout);
+            /* The sound banks are the last few percent. */
+            if (x->percent)
+                InterlockedExchange(x->percent, (LONG)(pct * 95u / 100u));
+        }
+        r2_entry(f + dir_off + (size_t)i * R2_DIRENT_SIZE, &e);
+        on = (size_t)e.size + 4;
+        if ((uint64_t)e.off + on + 4 + (uint64_t)e.nref * R2_REF_SIZE > n ||
+            !e.name[0])
+            continue;
+        obj = f + e.off;
+        asset_place_r2(e.name, &pl);
+        switch (e.name[0]) {
+        case 'T': case 'M':
+            place_dir(dir, sizeof dir, &pl, "textures");
+            do_texture(x, &e, obj, on, dir);
+            break;
+        case 'G':
+            place_dir(dir, sizeof dir, &pl, "models");
+            do_model(x, &e, obj, on, f + e.off + e.size + 8, dir);
+            break;
+        case 'S': {
+            size_t po, pn;
+            place_dir(dir, sizeof dir, &pl, "sounds");
+            if (engine_pcm(obj, on, &po, &pn))
+                do_sound(x, e.name, obj + po, pn, ENGINE_RATE, dir);
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    printf("\r  100%%\n");
+    free(f);
+    return 1;
+}
+
+static void do_csh(xt_t *x, const char *game_dir)
+{
+    char pattern[MAX_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+
+    pathf(pattern, sizeof pattern, "%s\\*.CSH", game_dir);
+    h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    do {
+        char path[MAX_PATH], dir[MAX_PATH], stem[MAX_PATH], *dot;
+        uint8_t *f;
+        size_t n;
+        csh_info_t c;
+        asset_place_t pl;
+        uint32_t i;
+
+        pathf(path, sizeof path, "%s\\%s", game_dir, fd.cFileName);
+        f = read_file(path, &n);
+        if (!f)
+            continue;
+        if (!csh_parse(f, n, &c)) {
+            printf("  skipped %s: not a sound bank this reads\n", fd.cFileName);
+            free(f);
+            continue;
+        }
+        asset_place_csh(fd.cFileName, &pl);
+        place_dir(dir, sizeof dir, &pl, "sounds");
+        pathf(stem, sizeof stem, "%s", fd.cFileName);
+        if ((dot = strrchr(stem, '.')) != NULL)
+            *dot = '\0';
+        for (i = 0; i < c.count; i++) {
+            size_t off, len;
+            char name[MAX_PATH];
+
+            if (!csh_sound(f, n, &c, i, &off, &len) || !len)
+                continue;
+            pathf(name, sizeof name, "%.40s_%02u", stem, i);
+            do_sound(x, name, f + off, len, CSH_RATE, dir);
+        }
+        free(f);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
+
+static const char k_readme[] =
+    "These are your own copy of Hydro Thunder's assets, exported by\r\n"
+    "VCThunder from the game you imported. Do not share or commit them.\r\n"
+    "\r\n"
+    "  textures\\NAME.png   edit at the same size; it replaces NAME in game\r\n"
+    "  models\\NAME.obj     for reference (models are not loaded back yet)\r\n"
+    "  sounds\\..._KEY.wav  any rate, mono or stereo 16-bit; it replaces the\r\n"
+    "                      sound whose key ends its name\r\n"
+    "\r\n"
+    "Only files changed since the export are loaded: manifest.txt records\r\n"
+    "what was written. Run `VCThunder.exe extract` again to fill in anything\r\n"
+    "missing; it never overwrites a file that is already here unless given\r\n"
+    "--force.\r\n";
+
+int asset_extract_is_command(int argc, char **argv)
+{
+    return argc >= 2 && !_stricmp(argv[1], "extract");
+}
+
+int asset_extract_run(const char *data_dir, const char *mods_dir, int force,
+                      volatile LONG *percent, char *summary, size_t summary_sz)
+{
+    xt_t x;
+    char game_dir[MAX_PATH], path[MAX_PATH];
+    uint64_t sz, mt;
+
+    memset(&x, 0, sizeof x);
+    x.force = force;
+    x.percent = percent;
+    if (summary && summary_sz)
+        summary[0] = '\0';
+    if (!pathf(game_dir, sizeof game_dir, "%s\\hydro", data_dir) ||
+        !pathf(x.root, sizeof x.root, "%s\\hydro", mods_dir)) {
+        printf("The data or mods folder's path is too long.\n");
+        return 1;
+    }
+    make_dirs(x.root);
+    manifest_load(&x);
+    abuf_printf(&x.man, MANIFEST_TAG ", hydro. kind, key, size, time, file.\n"
+                        "# The loader skips a file whose size and time are "
+                        "still these.\n");
+    if (!do_r2(&x, game_dir)) {
+        if (summary && summary_sz)
+            snprintf(summary, summary_sz, "Nothing exported: Hydro Thunder's "
+                     "HT.R2 could not be read. Import the game first.");
+        abuf_free(&x.man);
+        free(x.old);
+        return 1;
+    }
+    printf("Reading the sound banks\n");
+    do_csh(&x, game_dir);
+    pathf(path, sizeof path, "%s\\" MANIFEST, x.root);
+    if (!write_file(path, x.man.p, x.man.n))
+        printf("Could not write %s.\n", path);
+    pathf(path, sizeof path, "%s\\README.txt", x.root);
+    if (!stat_file(path, &sz, &mt))
+        write_file(path, k_readme, sizeof k_readme - 1);
+    printf("\nExported to %s\n"
+           "  textures: %u written, %u already there\n"
+           "  models:   %u files written, %u already there\n"
+           "  sounds:   %u written, %u already there\n",
+           x.root, x.wrote[K_TEX], x.kept[K_TEX], x.wrote[K_MODEL],
+           x.kept[K_MODEL], x.wrote[K_SND], x.kept[K_SND]);
+    if (x.failed)
+        printf("  %u could not be exported (see above)\n", x.failed);
+    if (summary && summary_sz)
+        snprintf(summary, summary_sz, "Exported to %s: %u textures, %u model "
+                 "files and %u sounds written, %u already there%s.", x.root,
+                 x.wrote[K_TEX], x.wrote[K_MODEL], x.wrote[K_SND],
+                 x.kept[K_TEX] + x.kept[K_MODEL] + x.kept[K_SND],
+                 x.failed ? "; some could not be exported" : "");
+    if (percent)
+        InterlockedExchange(percent, 100);
+    abuf_free(&x.man);
+    free(x.old);
+    return x.failed ? 1 : 0;
+}
+
+int asset_extract_cli(int argc, char **argv, const char *data_dir,
+                      const char *mods_dir)
+{
+    char data[MAX_PATH], mods[MAX_PATH];
+    int i, force = 0;
+
+    pathf(data, sizeof data, "%s", data_dir);
+    pathf(mods, sizeof mods, "%s", mods_dir);
+    for (i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "--force")) {
+            force = 1;
+        } else if (!strcmp(argv[i], "--data") && i + 1 < argc) {
+            pathf(data, sizeof data, "%s", argv[++i]);
+        } else if (!strcmp(argv[i], "--out") && i + 1 < argc) {
+            pathf(mods, sizeof mods, "%s", argv[++i]);
+        } else {
+            printf("usage: VCThunder.exe extract [--force] [--data DIR] "
+                   "[--out DIR]\n"
+                   "  Writes Hydro Thunder's textures (PNG), models (OBJ) "
+                   "and sounds (WAV)\n  from your imported game into the "
+                   "mods folder, filed by track and boat.\n"
+                   "  --force rewrites files that are already there.\n");
+            return 2;
+        }
+    }
+    return asset_extract_run(data, mods, force, NULL, NULL, 0);
+}
