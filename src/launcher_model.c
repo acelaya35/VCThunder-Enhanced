@@ -7,6 +7,7 @@
  * itself (src/ini_doc.h): each of those is another file's and says so.
  */
 #include "launcher_model.h"
+#include "fmt.h"
 
 #include "io.h"
 
@@ -1014,7 +1015,9 @@ int model_title_raw(int title, const char *section, const char *key,
 typedef struct {
     int  enabled;
     int  inherit;           /* Ultimate's row with no line: Arctic's       */
-    char file[MAX_PATH];    /* the ini's path, or bezels/<title>.png       */
+    char file[INI_VALUE_CAP]; /* the ini's path, or bezels/<title>.png:
+                               * any ini value, so a long one is kept whole
+                               * rather than written back shortened */
     char pick[MAX_PATH];    /* chosen and not yet applied; copied on Apply */
 } bezel_state_t;
 /* One per cabinet, and one for Ultimate Arctic Thunder, which reads
@@ -1408,20 +1411,20 @@ void scan_ini_problems(void)
                 switch (section_reads_first(plain_title_section(name,
                                                                 &scoped))) {
                 case 0:
-                    snprintf(text, sizeof text,
+                    text_fmt(text, sizeof text,
                              "[%s] appears twice. The game reads both, and "
                              "where they set one key the later line wins, as "
                              "in this window. Merge them into one.", name);
                     break;
                 case 2:
-                    snprintf(text, sizeof text,
+                    text_fmt(text, sizeof text,
                              "[%s] appears twice. The game reads some of its "
                              "keys from the first one only; this window reads "
                              "and writes the second. Merge them into one.",
                              name);
                     break;
                 default:
-                    snprintf(text, sizeof text,
+                    text_fmt(text, sizeof text,
                              "[%s] appears twice. The game reads the first one "
                              "and ignores everything in the second; this "
                              "window reads and writes the second. Merge them "
@@ -1454,12 +1457,12 @@ void scan_ini_problems(void)
                 int first = key_reads_first(plain, key);
 
                 if (first == 1)
-                    snprintf(text, sizeof text,
+                    text_fmt(text, sizeof text,
                              "[%s] %s is set twice. The game uses the FIRST "
                              "line; this window shows and changes the last. "
                              "Delete one of them.", current, key);
                 else if (first == 0)
-                    snprintf(text, sizeof text,
+                    text_fmt(text, sizeof text,
                              "[%s] %s is set twice. The later line wins and "
                              "the earlier one does nothing. Delete one of "
                              "them.", current, key);
@@ -1475,7 +1478,7 @@ void scan_ini_problems(void)
              * "[] r2_cache" reads as a defect in this message rather than in
              * the file. Dead either way: the profile API cannot address it. */
             if (current[0])
-                snprintf(text, sizeof text,
+                text_fmt(text, sizeof text,
                          "[%s] %s is not a setting or a control this build "
                          "has. Nothing reads that line.", current, key);
             else
@@ -1489,7 +1492,7 @@ void scan_ini_problems(void)
          * its bezel art and nothing else anything reads. */
         if (is_title_section(current, bezel_id(MODEL_BEZEL_UARCTIC)) &&
             !vct_setting_is_own(key)) {
-            snprintf(text, sizeof text,
+            text_fmt(text, sizeof text,
                      "[%s] %s is not read: Ultimate Arctic Thunder reads "
                      "Arctic Thunder's sections for everything but its bezel "
                      "art.", current, key);
@@ -1504,7 +1507,7 @@ void scan_ini_problems(void)
             snprintf(own, sizeof own, "%s.graphics",
                      bezel_id(MODEL_BEZEL_UARCTIC));
             if (_stricmp(current, own)) {
-                snprintf(text, sizeof text,
+                text_fmt(text, sizeof text,
                          "[%s] %s is not read: Ultimate Arctic Thunder's bezel "
                          "art is read from [%s] only.", current, key, own);
                 add_ini_problem(text);
@@ -1518,7 +1521,7 @@ void scan_ini_problems(void)
          * only (configuration.md §3.2). */
         if (scoped && _stricmp(plain, "digital") && _stricmp(plain, "gamepad") &&
             !vct_setting_is_own(key) && !ini_key_is_on_a_page(key)) {
-            snprintf(text, sizeof text,
+            text_fmt(text, sizeof text,
                      "[%s] %s is set for one cabinet only. This window edits "
                      "the settings all games share, so it cannot show you "
                      "that line.", current, key);
@@ -1526,7 +1529,7 @@ void scan_ini_problems(void)
         } else if (!_strnicmp(plain, "analog.", 7) && key_is_selector(key)) {
             /* A key that CHOOSES a controller is read from [analog] and
              * [<title>.analog] only; under a controller's label it is dead. */
-            snprintf(text, sizeof text,
+            text_fmt(text, sizeof text,
                      "[%s] %s chooses a controller, which is read only from "
                      "[analog] or [<game>.analog]. Nothing "
                      "reads that line.", current, key);
@@ -2013,7 +2016,10 @@ int model_device_match(const char *provider, const ini_device_id_t *dev,
     for (k = 0; k < nmatch; k++) {
         int got;
 
-        snprintf(value, sizeof value, "%s:%s", provider, match[k]);
+        /* A value too long to hold could match some other device. */
+        if (snprintf(value, sizeof value, "%s:%s", provider, match[k]) >=
+            (int)sizeof value)
+            continue;
         if (as_line) {
             if (s_table.n >= INI_DEVICES_MAX)
                 return 0;

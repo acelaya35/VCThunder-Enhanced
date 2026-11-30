@@ -39,7 +39,10 @@ static struct {
 
 static int s_ready;
 
-void arctic_fs_init(const char *game_data)
+/* 0, having said why, when a folder is too long a path to build: left
+ * unready, every path would reach the real disk unredirected, so the caller
+ * must not run the game. */
+int arctic_fs_init(const char *game_data)
 {
     char rel[MAX_PATH], save[MAX_PATH];
 
@@ -47,23 +50,39 @@ void arctic_fs_init(const char *game_data)
     s_f[F_DIAG].cabinet = "Diagnostics";
     s_f[F_EXC].cabinet = "Exception Logs";
     snprintf(s_f[F_GAME].data, MAX_PATH, "%s", game_data);
-    snprintf(rel, sizeof rel, "%s\\%s-diagnostics", g_cfg.data_dir,
-             AT->ids->id);
+    if (snprintf(rel, sizeof rel, "%s\\%s-diagnostics", g_cfg.data_dir,
+                 AT->ids->id) >= (int)sizeof rel) {
+        LOGE("arctic: the diagnostics folder under '%s' is too long a path",
+             g_cfg.data_dir);
+        return 0;
+    }
     if (!GetFullPathNameA(rel, MAX_PATH, s_f[F_DIAG].data, NULL))
         snprintf(s_f[F_DIAG].data, MAX_PATH, "%s", rel);
     s_f[F_EXC].data[0] = 0;
 
     CreateDirectoryA(g_cfg.save_dir, NULL);
-    snprintf(rel, sizeof rel, "%s\\%s", g_cfg.save_dir, AT->ids->id);
+    if (snprintf(rel, sizeof rel, "%s\\%s", g_cfg.save_dir, AT->ids->id) >=
+        (int)sizeof rel) {
+        LOGE("arctic: the save folder under '%s' is too long a path",
+             g_cfg.save_dir);
+        return 0;
+    }
     if (!GetFullPathNameA(rel, sizeof save, save, NULL))
         snprintf(save, sizeof save, "%s", rel);
     CreateDirectoryA(save, NULL);
     snprintf(s_f[F_GAME].save, MAX_PATH, "%s", save);
-    snprintf(s_f[F_DIAG].save, MAX_PATH, "%s\\Diagnostics", save);
-    snprintf(s_f[F_EXC].save, MAX_PATH, "%s\\Exception Logs", save);
+    /* "Exception Logs" is the longer name: when it fits, both do. */
+    if (snprintf(s_f[F_DIAG].save, MAX_PATH, "%s\\Diagnostics", save) >=
+            MAX_PATH ||
+        snprintf(s_f[F_EXC].save, MAX_PATH, "%s\\Exception Logs", save) >=
+            MAX_PATH) {
+        LOGE("arctic: the save folders under '%s' are too long a path", save);
+        return 0;
+    }
     s_ready = 1;
     LOGI("arctic: files: '%s' and '%s' read-only, every write to '%s'",
          s_f[F_GAME].data, s_f[F_DIAG].data, save);
+    return 1;
 }
 
 const char *arctic_fs_diag_dir(void) { return s_f[F_DIAG].data; }
@@ -377,13 +396,19 @@ static listing_t *list(const char *pattern, const char **real)
     mask = mask ? mask + 1 : rest;
     if (!*mask)
         mask = "*";
-    snprintf(pat, sizeof pat, "%s%s%s\\%s", s_f[f].save, *sub ? "\\" : "", sub,
-             mask);
-    gather(l, pat);
-    if (s_f[f].data[0]) {
-        snprintf(pat, sizeof pat, "%s%s%s\\%s", s_f[f].data, *sub ? "\\" : "",
-                 sub, mask);
+    /* A copy whose pattern is too long to build lists nothing, rather than
+     * the entries of some shorter path. */
+    if (snprintf(pat, sizeof pat, "%s%s%s\\%s", s_f[f].save, *sub ? "\\" : "",
+                 sub, mask) < (int)sizeof pat)
         gather(l, pat);
+    else
+        LOGW("arctic: list [%s]: its save path is too long", pattern);
+    if (s_f[f].data[0]) {
+        if (snprintf(pat, sizeof pat, "%s%s%s\\%s", s_f[f].data,
+                     *sub ? "\\" : "", sub, mask) < (int)sizeof pat)
+            gather(l, pat);
+        else
+            LOGW("arctic: list [%s]: its pack path is too long", pattern);
     }
     LOGT("arctic: listed [%s]: %u entr%s", pattern, l->count,
          l->count == 1 ? "y" : "ies");

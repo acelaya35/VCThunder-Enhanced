@@ -963,7 +963,8 @@ static void test_per_cabinet_ffb_revert(void)
 
         check(open_model("ffb-revert.ini", text[t], path, sizeof path),
               "the scratch ini opened");
-        snprintf(bak, sizeof bak, "%s.bak", path);
+        check(snprintf(bak, sizeof bak, "%s.bak", path) < (int)sizeof bak,
+              "the backup path fits");
         DeleteFileA(bak);
         before = read_bytes(path);
         model_controls_show(MODEL_TITLE_HYDRO);
@@ -1359,7 +1360,9 @@ static void test_defaults_restore(void)
     check(!strcmp(model_value("graphics", "render_scale"), "1"),
           "a key the shipped ini lacks is its default again");
 
-    snprintf(other, sizeof other, "%s" MODEL_RESTORE_SUFFIX, path);
+    check(snprintf(other, sizeof other, "%s" MODEL_RESTORE_SUFFIX, path) <
+              (int)sizeof other,
+          "the restore path fits");
     text = read_bytes(other);
     check(text && strstr(text, "render_scale = 3") != NULL,
           "the file as it was is kept beside it");
@@ -1385,7 +1388,8 @@ static void test_defaults_restore(void)
     check(text && strstr(text, "render_scale = 3") != NULL,
           "and the user's own file is still there after it");
     free(text);
-    snprintf(other, sizeof other, "%s.new", path);
+    check(snprintf(other, sizeof other, "%s.new", path) < (int)sizeof other,
+          "the .new path fits");
     check(GetFileAttributesA(other) == INVALID_FILE_ATTRIBUTES,
           "no temporary file is left behind");
     model_close();
@@ -1428,7 +1432,8 @@ static void test_bezel_rows(void)
     check(model_save(why, sizeof why, &changed) == MODEL_SAVE_OK && !changed,
           "bezel: an untouched box writes nothing");
 
-    snprintf(art, sizeof art, "%s\\art.png", s_folder);
+    check(snprintf(art, sizeof art, "%s\\art.png", s_folder) < (int)sizeof art,
+          "the scratch art path fits");
     check(write_bytes(art, "the chosen art"), "bezel: scratch art written");
     model_bezel_choose(1, art);
     check(model_bezel_get(1, shown, sizeof shown) && !strcmp(shown, art),
@@ -1483,7 +1488,9 @@ static void test_bezel_rows(void)
     check(write_bytes(art, "art that must not land"),
           "bezel: scratch art rewritten");
     model_bezel_choose(1, art);
-    snprintf(missing, sizeof missing, "%s\\no-such-art.png", s_folder);
+    check(snprintf(missing, sizeof missing, "%s\\no-such-art.png", s_folder) <
+              (int)sizeof missing,
+          "the missing art path fits");
     model_bezel_choose(2, missing);
     check(model_save(why, sizeof why, &changed) != MODEL_SAVE_OK,
           "bezel: a copy that fails fails the Apply");
@@ -1491,7 +1498,9 @@ static void test_bezel_rows(void)
     check(text && !strcmp(text, "newer art"),
           "bezel: and the art copied before it did not land");
     free(text);
-    snprintf(missing, sizeof missing, "%s.new", dest);
+    check(snprintf(missing, sizeof missing, "%s.new", dest) <
+              (int)sizeof missing,
+          "the .new path fits");
     check(GetFileAttributesA(missing) == INVALID_FILE_ATTRIBUTES,
           "bezel: no temporary copy is left behind");
     model_close();
@@ -1536,7 +1545,9 @@ static void test_ultimate_bezel(void)
                       sizeof value) && !strcmp(value, "bezels/arctic.png"),
           "ultimate: leaving Arctic's line alone");
 
-    snprintf(art, sizeof art, "%s\\uart.png", s_folder);
+    check(snprintf(art, sizeof art, "%s\\uart.png", s_folder) <
+              (int)sizeof art,
+          "the scratch art path fits");
     check(write_bytes(art, "ultimate art"), "ultimate: scratch art written");
     model_bezel_choose(u, art);
     check(model_save(why, sizeof why, &changed) == MODEL_SAVE_OK && changed == 1 &&

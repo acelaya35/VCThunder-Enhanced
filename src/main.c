@@ -536,10 +536,14 @@ static void diag_log_name(char *log, size_t cap)
     slash = strrchr(stem, '\\');
     if (dot && (!slash || dot > slash)) {
         *dot = 0;
-        snprintf(log, cap, "%s-diag.%s", stem, dot + 1);
-    } else {
-        snprintf(log, cap, "%s-diag", stem);
+        if (snprintf(log, cap, "%s-diag.%s", stem, dot + 1) < (int)cap)
+            return;
+    } else if (snprintf(log, cap, "%s-diag", stem) < (int)cap) {
+        return;
     }
+    /* Too long to name beside the game's: a fixed name in the run folder
+     * still keeps the two processes' logs apart. */
+    snprintf(log, cap, "vcthunder-diag.log");
 }
 
 __declspec(dllexport) int shim_run(void)

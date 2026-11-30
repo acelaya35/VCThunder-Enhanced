@@ -779,8 +779,9 @@ static void test_device_identity(const char *folder)
                                         "d%u = dinput:" ID_GENERIC
                                         " instance_%08x-0000-0000-0000-"
                                         "000000000000\r\n", i, i);
-        snprintf(path, sizeof path, "%s\\long.ini", folder);
-        check(read && write_bytes(path, text), "the long ini was written");
+        check(snprintf(path, sizeof path, "%s\\long.ini", folder) <
+                  (int)sizeof path &&
+              read && write_bytes(path, text), "the long ini was written");
         check(at_text > 4096 && read &&
               ini_devices_read(path, read, INI_DEVICES_MAX) == 40 &&
               !strcmp(read[39].label, "d39") &&
@@ -798,7 +799,7 @@ static void test_device_identity(const char *folder)
             { ID_FANATEC INST_B, "FANATEC Wheel", 1 },
             { ID_GENERIC INST_A, "Generic   USB  Joystick", 2 },
         };
-        char store[30][24];
+        char store[30][40];
         unsigned n = 0;
 
         line[n++] = "dinput:TWCS Throttle";

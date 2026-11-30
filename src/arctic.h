@@ -297,7 +297,7 @@ int    arctic_io_test_requested(void);
  * package read-only in data/, every write in save/<id>/. `mode` is an
  * fs_access_t. route() returns the path to use, or NULL when refused; bound()
  * the file boundary for an import, or NULL. */
-void        arctic_fs_init(const char *game_data);
+int         arctic_fs_init(const char *game_data);
 const char *arctic_fs_diag_dir(void);
 const char *arctic_fs_route(const char *in, char *out, size_t cap, int mode,
                             const char *why);

@@ -165,7 +165,9 @@ static void test_absent_file(void)
     shim_config_t c;
     char missing[MAX_PATH];
 
-    snprintf(missing, sizeof missing, "%s.nope", s_path);
+    check(snprintf(missing, sizeof missing, "%s.nope", s_path) <
+              (int)sizeof missing,
+          "the scratch path fits");
     log_count = 0;
     config_defaults(&c);
     check(config_load_shared(&c, missing) < 0, "an absent ini reports -1");
@@ -617,7 +619,9 @@ int main(void)
              (int)(sizeof folder - sizeof "VCThunder-config-" - 12),
              root, GetCurrentProcessId());
     CreateDirectoryA(folder, NULL);
-    snprintf(s_path, sizeof s_path, "%s\\vcthunder.ini", folder);
+    check(snprintf(s_path, sizeof s_path, "%s\\vcthunder.ini", folder) <
+              (int)sizeof s_path,
+          "the scratch ini path fits");
 
     test_defaults_are_all_legal();
     test_absent_file();

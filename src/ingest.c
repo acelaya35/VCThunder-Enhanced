@@ -25,6 +25,7 @@
  * verified the same way. The CD is a CD CHD or the user's own cue sheet and
  * image; which it is decides nothing, the snow.exe on it does. */
 #include "ingest.h"
+#include "fmt.h"
 #include "arctic.h"
 #include "chd.h"
 #include "fat.h"
@@ -555,7 +556,7 @@ static int image_path_ok(extract_t *x, const wchar_t *path)
             bad = 1;
         if (bad) {
             narrow(path, name, sizeof name);
-            snprintf(x->err, sizeof x->err, "it holds a file named '%s', "
+            text_fmt(x->err, sizeof x->err, "it holds a file named '%s', "
                      "which cannot be written safely", name);
             return 0;
         }

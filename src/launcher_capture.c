@@ -8,6 +8,7 @@
  * way out of all three.
  */
 #include "launcher_capture.h"
+#include "fmt.h"
 #include "launcher_model.h"
 
 #include "io.h"
@@ -583,7 +584,7 @@ void confirm_axis_detect(void)
     /* model_set(), so the role's facts move with it and the invert below
      * lands in that controller's section. */
     model_set(k_settings[index].section, k_settings[index].key, value);
-    snprintf(said, sizeof said, "%s set to %s", role ? role : "the axis",
+    text_fmt(said, sizeof said, "%s set to %s", role ? role : "the axis",
              value);
 
     if (pedal) {
@@ -941,7 +942,7 @@ static int report_duplicate_binding(int pad)
             } else {
                 what = one;
             }
-            snprintf(why, sizeof why,
+            text_fmt(why, sizeof why,
                      "%s is bound to both %s and %s, "
                      "pressing it will do both.",
                      what, li ? li : k_actions[i].key,

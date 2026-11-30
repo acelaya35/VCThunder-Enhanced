@@ -252,8 +252,11 @@ static int join(HKEY root, const char *sub, char *out, size_t cap)
 
     if (r == -1)
         return 0;
-    snprintf(tmp, sizeof tmp, "%s%s%s", r >= 0 ? s_keys[r].path : "",
-             r >= 0 && sub && sub[0] ? "\\" : "", sub ? sub : "");
+    /* A key path too long to hold is no key: a shortened one is another. */
+    if (snprintf(tmp, sizeof tmp, "%s%s%s", r >= 0 ? s_keys[r].path : "",
+                 r >= 0 && sub && sub[0] ? "\\" : "", sub ? sub : "") >=
+        (int)sizeof tmp)
+        return 0;
     for (i = 0; tmp[i] && o + 1 < cap; i++) {
         if (tmp[i] == '\\' && (o == 0 || out[o - 1] == '\\'))
             continue;

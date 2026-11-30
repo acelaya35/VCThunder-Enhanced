@@ -501,6 +501,7 @@ void arctic_io_start(const char *ini, int game)
     const controls_config_t *cfg;
     char reg[MAX_PATH], rel[MAX_PATH];
     unsigned i;
+    int n;
 
     ini_set_title(AT->ids->settings);
     io_config_load(ini);
@@ -525,11 +526,19 @@ void arctic_io_start(const char *ini, int game)
     /* The cabinet's registry lives with its saves, by absolute path: the run
      * changes directory into the game folder afterwards. */
     CreateDirectoryA(g_cfg.save_dir, NULL);
-    snprintf(rel, sizeof rel, "%s\\%s", g_cfg.save_dir, AT->ids->id);
-    CreateDirectoryA(rel, NULL);
-    snprintf(rel + strlen(rel), sizeof rel - strlen(rel), "\\registry.txt");
-    if (!GetFullPathNameA(rel, sizeof reg, reg, NULL))
-        snprintf(reg, sizeof reg, "%s", rel);
+    reg[0] = '\0';
+    n = snprintf(rel, sizeof rel, "%s\\%s", g_cfg.save_dir, AT->ids->id);
+    if (n >= 0 && (size_t)n < sizeof rel) {
+        CreateDirectoryA(rel, NULL);
+        if (snprintf(rel + n, sizeof rel - (size_t)n, "\\registry.txt") <
+                (int)(sizeof rel - (size_t)n) &&
+            !GetFullPathNameA(rel, sizeof reg, reg, NULL))
+            snprintf(reg, sizeof reg, "%s", rel);
+    }
+    /* No file is an in-memory registry: the cabinet runs, and forgets. */
+    if (!reg[0])
+        LOGE("arctic: the registry file under '%s' is too long a path; this "
+             "run's registry changes are not saved", g_cfg.save_dir);
     arctic_reg_init(reg, (DWORD)(uintptr_t)s_ptrs);
     load_pricing();
     if (game)

@@ -9,6 +9,7 @@
  * value grammar, document, model, capture and palette are each another
  * file's, and so are the Controls page and the CHD import (launcher_page.h). */
 #include "vcthunder.h"
+#include "fmt.h"
 #include "resource.h"
 #include "io.h"
 #include "settings.h"
@@ -1656,7 +1657,7 @@ static void scale_combo_value(HWND combo, char *out, size_t size)
         item[0] = '\0';
         if (sel != CB_ERR)
             SendMessageA(combo, CB_GETLBTEXT, (WPARAM)sel, (LPARAM)item);
-        snprintf(out, size, "%s", item);
+        text_fmt(out, size, "%s", item);
     } else if ((int)data == 0) {
         snprintf(out, size, "auto");
     } else {
@@ -3390,7 +3391,7 @@ static void render_home(void)
 
                 page_where(invalid_page, where, sizeof where);
                 if (invalid_page != PAGE_HOME)
-                    snprintf(status[i], sizeof status[i],
+                    text_fmt(status[i], sizeof status[i],
                              "Play is off until this is fixed on %s: %s", where,
                              validation);
                 else
@@ -4451,7 +4452,7 @@ static int choose_bezel(int title)
     ini_resolve_path(path, a, sizeof a);
     ini_resolve_path(dest, b, sizeof b);
     if (_stricmp(a, b) && GetFileAttributesA(b) != INVALID_FILE_ATTRIBUTES) {
-        snprintf(text, sizeof text, "Replace %s with %s?\n\nThe file is "
+        text_fmt(text, sizeof text, "Replace %s with %s?\n\nThe file is "
                  "replaced when you press Apply.", b, a);
         if (MessageBoxA(s_window, text, "VCThunder settings",
                         MB_YESNO | MB_ICONQUESTION) != IDYES)

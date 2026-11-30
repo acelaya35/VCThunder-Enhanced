@@ -636,7 +636,8 @@ static int prepare(pe_bind_stats_t *st)
 {
     int ok = 1;
 
-    arctic_fs_init(s_data);
+    if (!arctic_fs_init(s_data))
+        return 0;
     snprintf(s_diagdir, sizeof s_diagdir, "%s", arctic_fs_diag_dir());
     if (!map_one(&s_diag, s_diagdir, &AT->ids->diag[ARCTIC_DIAG_EXE], 1) ||
         !map_one(&s_dll, s_data, &AT->ids->diag[ARCTIC_DIAG_DLL], 0))

@@ -516,7 +516,9 @@ int main(void)
              (int)(sizeof folder - sizeof "VCThunder-roles-" - 12), root,
              GetCurrentProcessId());
     CreateDirectoryA(folder, NULL);
-    snprintf(s_path, sizeof s_path, "%s\\vcthunder.ini", folder);
+    check(snprintf(s_path, sizeof s_path, "%s\\vcthunder.ini", folder) <
+              (int)sizeof s_path,
+          "the scratch ini path fits");
 
     test_axis_ref();
     test_unlabelled();

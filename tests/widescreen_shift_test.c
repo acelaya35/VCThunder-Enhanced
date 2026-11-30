@@ -15,6 +15,7 @@
  * along with the rest of the host, which is what keeps this a white-box test of
  * the shift and not an integration test of the binding. */
 #include "../src/widescreen.c"
+#include "../src/fmt.h"
 
 #include <stdio.h>
 
@@ -262,7 +263,7 @@ static void case_hud_element(float first, float later, float want)
     got2 = hud_tri(later);
     ws_hud_leave(&scope);
     after = hud_tri(later);
-    snprintf(label, sizeof label, "HUD element first at x=%g: every primitive "
+    text_fmt(label, sizeof label, "HUD element first at x=%g: every primitive "
              "moves %g (got %g, then %g for x=%g), and %g again outside it",
              (double)first, (double)want, (double)got1, (double)got2,
              (double)later, (double)after);

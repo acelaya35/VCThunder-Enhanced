@@ -7,6 +7,7 @@
 #define DIRECTINPUT_VERSION 0x0800
 
 #include "vcthunder.h"
+#include "fmt.h"
 #include "io.h"          /* IO_MAX_BUTTONS and the one button accessor */
 #include "ini.h"         /* ini_trim() and ini_device_id() */
 
@@ -228,7 +229,7 @@ static BOOL CALLBACK enum_di_axis(LPCDIDEVICEOBJECTINSTANCEA obj, LPVOID ctx)
     info.present = 1;
     info.minimum = -INPUT_PROBE_DI_RANGE;
     info.maximum = INPUT_PROBE_DI_RANGE;
-    snprintf(info.label, sizeof info.label, "%s", obj->tszName);
+    text_fmt(info.label, sizeof info.label, "%s", obj->tszName);
     memset(&range, 0, sizeof range);
     range.diph.dwSize = sizeof range;
     range.diph.dwHeaderSize = sizeof range.diph;

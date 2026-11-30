@@ -1029,7 +1029,15 @@ void arctic_prepare(char *data, size_t cap)
     gate_settings();
     resolve_window_scale();
     arctic_dsound_init();
-    snprintf(rel, sizeof rel, "%s\\%s", g_cfg.data_dir, AT->ids->id);
+    if (snprintf(rel, sizeof rel, "%s\\%s", g_cfg.data_dir, AT->ids->id) >=
+        (int)sizeof rel) {
+        /* An empty folder fails every map that follows, by name. */
+        LOGE("arctic: the game folder under '%s' is too long a path",
+             g_cfg.data_dir);
+        if (cap)
+            data[0] = '\0';
+        return;
+    }
     if (!GetFullPathNameA(rel, (DWORD)cap, data, NULL))
         snprintf(data, cap, "%s", rel);
 }
@@ -1101,15 +1109,27 @@ static int map_all(void)
     return 1;
 }
 
+/* <game folder>\<name> in p, or 0, having said so, when that is too long to
+ * be a path: a shortened one would load some other file. */
+static int in_game_folder(char *p, size_t cap, const char *name)
+{
+    if (snprintf(p, cap, "%s\\%s", s_data, name) < (int)cap)
+        return 1;
+    LOGE("arctic: '%s\\%s' is too long a path", s_data, name);
+    return 0;
+}
+
 /* The game's two runtime DLLs are generic and load normally, from its folder,
  * before anything that imports them is bound. */
 static int load_runtime(void)
 {
     char p[MAX_PATH];
 
-    snprintf(p, sizeof p, "%s\\libmmd.dll", s_data);
+    if (!in_game_folder(p, sizeof p, "libmmd.dll"))
+        return 0;
     s_libmmd = LoadLibraryExA(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-    snprintf(p, sizeof p, "%s\\msvcp60.dll", s_data);
+    if (!in_game_folder(p, sizeof p, "msvcp60.dll"))
+        return 0;
     s_msvcp60 = LoadLibraryExA(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!s_libmmd || !s_msvcp60) {
         LOGE("arctic: cannot load libmmd.dll / msvcp60.dll from %s", s_data);
@@ -1138,7 +1158,8 @@ void arctic_run(void)
         arctic_exit(1);
     }
     arctic_prepare(s_data, sizeof s_data);
-    arctic_fs_init(s_data);
+    if (!arctic_fs_init(s_data))
+        arctic_exit(1);
 
     if (!map_all() || !load_runtime() ||
         !arctic_ws_arm(s_img[IM_SNOW].mod, s_img[IM_GOBJ].mod,

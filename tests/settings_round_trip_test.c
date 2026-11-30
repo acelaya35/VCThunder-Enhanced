@@ -398,7 +398,12 @@ int main(void)
              (int)(sizeof folder - sizeof "VCThunder-settings-" - 12),
              root, GetCurrentProcessId());
     CreateDirectoryA(folder, NULL);
-    snprintf(path, sizeof path, "%s\\vcthunder.ini", folder);
+    if (snprintf(path, sizeof path, "%s\\vcthunder.ini", folder) >=
+        (int)sizeof path) {
+        fprintf(stderr, "settings round trip: the scratch path under '%s' "
+                        "is too long\n", folder);
+        return 1;
+    }
 
     test_every_ui_setting(path);
     test_title_scope(path);
