@@ -7,7 +7,9 @@
  * state blend), and the game's own draw runs on it -- Hydro's draw function,
  * Offroad's inline draw phase replayed as a script derived from the binary.
  * Then every page that draw wrote is put back and the real picture is drawn
- * half a tick later. The draw cannot simply be called twice: it consumes
+ * half a tick later. frame_rate = 120 and 240 draw three and seven in-betweens
+ * a tick, each at its own fraction, on a grid that ends at the real picture
+ * (fb_plan()); 60 is the one-picture path below, unchanged. The draw cannot simply be called twice: it consumes
  * per-frame lists the work pass fills. After a restore it is the same draw,
  * byte for byte in memory and pixel for pixel on both backends.
  *
@@ -899,6 +901,9 @@ static struct { uint32_t gen, ret, n; } s_occ[DI_OCC];
 static uint32_t  s_occ_gen = 1;
 static int       s_ip_mode;            /* 0 pass, 1 record, 2 blend         */
 static float     s_alpha = 0.5f;
+/* In-betweens a tick: frame_rate / 30 - 1. Each is s_alpha = k / (n + 1) of
+ * the way from tick N to N+1, so 1 is the 60 Hz half. */
+static int       s_inb_n = 1;
 static uint64_t  s_ip_ticks, s_ip_blend, s_ip_cam, s_ip_nokey, s_ip_reject;
 static uint64_t  s_ip_byaddr, s_ip_bystack, s_ip_rotref;
 
@@ -1326,13 +1331,13 @@ static int keep_prev(void)
  * be sampled 30 times a second, and halfway between two samples they show a
  * message neither tick shows or a pulse at a phase the game never draws
  * (Offroad's "NITRO +3 S..." in an in-between frame only, "GO!!!" too big). */
-typedef struct { uint32_t *at; uint32_t real, blended; } bl_t;
+typedef struct { uint32_t *at; uint32_t real, blended, prev; } bl_t;
 static bl_t   *s_bl;
 static size_t  s_nbl, s_bl_cap;
 static int     s_unblended;
 static uint64_t s_unblend_words, s_unblend_kept;
 
-static void bl_note(uint32_t *at, uint32_t real)
+static void bl_note(uint32_t *at, uint32_t real, uint32_t prev)
 {
     if (s_nbl == s_bl_cap) {
         size_t cap = s_bl_cap ? s_bl_cap * 2 : 65536;
@@ -1346,7 +1351,30 @@ static void bl_note(uint32_t *at, uint32_t real)
     s_bl[s_nbl].at = at;
     s_bl[s_nbl].real = real;
     s_bl[s_nbl].blended = *at;
+    s_bl[s_nbl].prev = prev;
     s_nbl++;
+}
+
+/* The same words again at another s_alpha: in-betweens 2..n of a tick, after
+ * the restore has put tick N+1 back. Which words move was decided from tick
+ * N's and N+1's values alone, so it is redone from this record, with the
+ * blend's own arithmetic, rather than from the snapshots. */
+static void reblend(void)
+{
+    size_t i;
+
+    s_unblended = 0;
+    for (i = 0; i < s_nbl; i++) {
+        float fa, fb;
+        uint32_t w;
+
+        memcpy(&fa, &s_bl[i].prev, 4);
+        memcpy(&fb, &s_bl[i].real, 4);
+        fa += (fb - fa) * s_alpha;
+        memcpy(&w, &fa, 4);
+        *s_bl[i].at = w;
+        s_bl[i].blended = w;
+    }
 }
 
 /* Put tick N+1 back under every blended word the draw has not changed since. */
@@ -1938,7 +1966,7 @@ static void snapshot_and_blend(void)
             }
             fa += (fb - fa) * s_alpha;
             memcpy(&live[q], &fa, 4);
-            bl_note(&live[q], cv[q]);
+            bl_note(&live[q], cv[q], pc[q]);
             s_ds_words++;
         }
         if (s_prof) {
@@ -2026,6 +2054,52 @@ static int      s_fb_probing;          /* this tick's in-between is a probe   */
 static HANDLE   s_fb_timer;            /* high resolution, or NULL: spin    */
 static double   s_fb_prev_ti = -1.0;   /* the tick before's s_fb_ti, or -1  */
 
+/* frame_rate 120 and 240 (s_inb_n > 1). The tick's n + 1 pictures sit on a
+ * grid of P = T / (n + 1): slot k at s_fb_r - (n + 1 - k) P, the real picture
+ * at s_fb_r, so every picture is P from the last across ticks too and slot k
+ * shows exactly s_alpha = k / (n + 1). s_fb_r walks FB_RECOVER earlier a tick,
+ * as the 60 Hz in-between's phase does, down to where slot 1 would still be
+ * ready, and never past the deadline less the margin. A slot that could not
+ * be ready by its time, or after which the real picture could not be, is not
+ * drawn: its picture is held one P longer, and every one shown is still at
+ * its own moment. Slot 1 costs s_fb_cinb from the decision, as the 60 Hz
+ * in-between does; each further slot s_fb_csub, re-blend to presented. */
+static double   s_fb_csub = 0.004;
+static double   s_fb_r;
+static double   s_fb_prev_r = -1.0;    /* the tick before's s_fb_r, or -1   */
+static int      s_fb_slot;             /* the tick's first slot, 1..n       */
+static uint64_t s_fb_slots_shown, s_fb_slots_dropped;
+static double   s_fb_held_ms;          /* side threads held, summed         */
+
+/* A picture may go up this much of P late rather than not at all. */
+#define FB_SLOT_LATE 0.25
+
+static double fb_slot_at(int k, double T)
+{
+    return s_fb_r - (double)(s_inb_n + 1 - k) * T / (double)(s_inb_n + 1);
+}
+
+/* Slot k, ready at `ready` on the tick's clock, can be shown, and the real
+ * picture still be ready by s_fb_r after it. */
+static int fb_slot_ok(int k, double ready, double T)
+{
+    double at = fb_slot_at(k, T), shown;
+
+    if (ready > at + FB_SLOT_LATE * T / (double)(s_inb_n + 1))
+        return 0;
+    shown = ready > at ? ready : at;
+    return shown + s_fb_cpost <= s_fb_r;
+}
+
+/* The first slot from k on that `ready` reaches, or 0. */
+static int fb_first_slot(int k, double ready, double T)
+{
+    for (; k <= s_inb_n; k++)
+        if (fb_slot_ok(k, ready, T))
+            return k;
+    return 0;
+}
+
 static double fb_tick(void)
 {
     float t = *(const volatile float *)(uintptr_t)G->gameloop_target_frame_time;
@@ -2084,11 +2158,35 @@ static int fb_begin(void)
     }
     s_fb_base = base;
     s_fb_prev_ti = s_fb_drew ? s_fb_ti : -1.0;
+    s_fb_prev_r = s_fb_drew ? s_fb_r : -1.0;
     s_fb_drew = 0;
     s_fb_probing = 0;
     if (++s_fb_ticks % FB_LOG_TICKS == 0)
         fb_log();
     s_fb_t0 = fb_now();
+    if (s_inb_n > 1) {
+        double P = T / (double)(s_inb_n + 1), hi = T - s_fb_margin;
+        double lo = s_fb_t0 + s_fb_cinb + (double)s_inb_n * P;
+
+        s_fb_r = s_fb_prev_r >= 0.0 ? s_fb_prev_r - FB_RECOVER : hi;
+        if (s_fb_r < lo)
+            s_fb_r = lo;
+        if (s_fb_r > hi)
+            s_fb_r = hi;
+        if ((s_fb_slot = fb_first_slot(1, s_fb_t0 + s_fb_cinb, T)) != 0) {
+            s_fb_streak = 0;
+            return 1;
+        }
+        if (++s_fb_streak >= s_fb_probe_every &&
+            (s_fb_slot = fb_first_slot(1, s_fb_t0, T)) != 0) {
+            s_fb_streak = 0;
+            s_fb_probing = 1;
+            s_fb_probes++;
+            return 1;
+        }
+        s_fb_skipped++;
+        return 0;
+    }
     if (fb_fits(s_fb_cinb, T)) {
         s_fb_streak = 0;
         return 1;
@@ -2156,9 +2254,12 @@ static void fb_wait_real(void)
     double T = fb_tick(), e = fb_now(), until = s_fb_ti + T / 2.0;
     double w0 = now_ms(), slept;
 
+    if (s_inb_n > 1)
+        until = s_fb_r;                /* the grid's last point */
     if (s_fb_probing) {
         s_fb_cpost = e - s_fb_ti;
-        if (fb_fits(s_fb_cinb, T))
+        if (s_inb_n > 1 ? fb_first_slot(1, s_fb_t0 + s_fb_cinb, T) != 0
+                        : fb_fits(s_fb_cinb, T))
             s_fb_probe_every = FB_PROBE_MIN;
         else if (s_fb_probe_every < FB_PROBE_MAX)
             s_fb_probe_every *= 2;
@@ -2268,6 +2369,16 @@ static void fb_log(void)
          (unsigned long long)s_fb_probes, (unsigned long long)s_fb_overran,
          1000.0 * s_fb_margin, 1000.0 * s_fb_cinb, 1000.0 * s_fb_cpost,
          1000.0 * fb_tick());
+    if (s_inb_n > 1 && s_fb_ticks) {
+        LOGI("drawinterp: %d in-betweens a tick: %.2f shown a tick, %.2f "
+             "not drawn for time; one more %.1f ms; real picture %.1f ms "
+             "into the tick; side threads held %.1f ms a tick",
+             s_inb_n, (double)s_fb_slots_shown / FB_LOG_TICKS,
+             (double)s_fb_slots_dropped / FB_LOG_TICKS, 1000.0 * s_fb_csub,
+             1000.0 * s_fb_r, s_fb_held_ms / FB_LOG_TICKS);
+        s_fb_slots_shown = s_fb_slots_dropped = 0;
+        s_fb_held_ms = 0.0;
+    }
 }
 
 static void pr_present(int kind, double at, double swap_ms)
@@ -2312,6 +2423,60 @@ static void present_inbetween(void)
         pr_add(&s_pr_phase, 1000.0 * s_fb_ti);
         pr_add(&s_pr_held, held);
     }
+}
+
+/* Slot k's picture, held to its point on the grid. `started` is when its
+ * re-blend began on the tick's clock, or negative for the tick's first slot,
+ * whose cost the budget learns from the decision as the 60 Hz one does. */
+static void present_slot(int k, double started)
+{
+    double T = fb_tick(), at = fb_slot_at(k, T), t = now_ms(), u, held = 0.0;
+
+    if (at > fb_now()) {
+        fb_wait(at, t + 500.0 * T);
+        held = now_ms() - t;
+        t += held;
+    }
+    s_swap(0);
+    u = s_prof ? now_ms() : 0.0;
+    if (started < 0.0) {
+        fb_presented(held / 1000.0);
+    } else {
+        double c;
+
+        s_fb_ti = fb_now();
+        c = s_fb_ti - started - held / 1000.0;
+        s_fb_csub = s_fb_probing ? c : s_fb_csub + 0.1 * (c - s_fb_csub);
+        s_fb_drew = 1;
+    }
+    s_fb_slots_shown++;
+    if (s_prof) {
+        pr_present(1, u, u - t);
+        pr_add(&s_pr_phase, 1000.0 * s_fb_ti);
+        pr_add(&s_pr_held, held);
+    }
+}
+
+/* The tick's next slot after k that one more re-blend reaches, counting the
+ * ones it passes as not drawn; 0 when none is left. */
+static int next_slot(int k)
+{
+    double T = fb_tick();
+    int next = fb_first_slot(k + 1, fb_now() + s_fb_csub, T);
+
+    s_fb_slots_dropped += (uint64_t)((next ? next : s_inb_n + 1) - k - 1);
+    return next;
+}
+
+/* Before slot k's re-blend: wait, still holding, until it starts just in
+ * time. Returns that start on the tick's clock. */
+static double slot_start(int k)
+{
+    double T = fb_tick(), from = fb_slot_at(k, T) - s_fb_csub;
+
+    if (from > fb_now())
+        fb_wait(from, now_ms() + 500.0 * T);
+    return fb_now();
 }
 
 static int dbl_cmp(const void *a, const void *b)
@@ -2417,6 +2582,72 @@ static int guarded(void (*fn)(int), int parm);
 static int s_inb_mode;
 static void inbetween_draw(int parm) { draw_recorded(parm, s_inb_mode); }
 
+/* frame_rate 120/240 for Hydro: from the tick's first slot, the blend, each
+ * slot's draw and picture, the restore, and for every further slot the Glide
+ * state put back and the same words re-blended at its s_alpha. The side
+ * threads stay held throughout: memory is the game's again only after the
+ * last restore, and a write of theirs between two restores would be rolled
+ * back by the second. Returns whether any picture went up; *ti is when the
+ * last restore began. */
+static int hydro_inbetweens(int parm, double *ti)
+{
+    double th, tw, t_hold, started = -1.0;
+    int k = s_fb_slot, shown = 0, ok;
+
+    t_hold = th = now_ms();
+    game_hold_side_threads(1);
+    win32_hold_frees(1);
+    audio_hold_this_thread(1);
+    tw = now_ms();
+    if (s_prof)
+        pr_add(&s_pr_hold, tw - th);
+    s_fb_slots_dropped += (uint64_t)(k - 1);
+    s_alpha = (float)k / (float)(s_inb_n + 1);
+    snapshot_and_blend();
+    rt_fix();
+    s_ip_ms_snap += now_ms() - tw;
+    s_get_state(s_state_blob);
+    for (;;) {
+        if (s_orig_sky && s_sky_seen > 1) {
+            s_ip_mode = 3;             /* not a Work call: do not record it */
+            s_orig_sky(lerp_angle(s_sky_args[0][0], s_sky_args[1][0]),
+                       lerp_angle(s_sky_args[0][1], s_sky_args[1][1]),
+                       lerp_angle(s_sky_args[0][2], s_sky_args[1][2]));
+            s_ip_mode = 0;
+        }
+        s_inb_mode = 3;
+        s_cut_checked = 0;
+        spec_begin();
+        th = now_ms();
+        ok = guarded(inbetween_draw, parm);
+        if (s_prof)
+            pr_add(&s_pr_draw, now_ms() - th);
+        s_ip_mode = 0;
+        if (ok) {
+            present_slot(k, started);
+            shown = 1;
+        }
+        spec_end();
+        *ti = now_ms();
+        mark_dirty(&s_before);
+        restore_dirty(s_before.p);
+        s_ip_ms_restore += now_ms() - *ti;
+        /* A fault or a camera cut abandons the tick's remaining slots too. */
+        if (!ok || !(k = next_slot(k)))
+            break;
+        started = slot_start(k);
+        s_alpha = (float)k / (float)(s_inb_n + 1);
+        s_set_state(s_state_blob);
+        reblend();
+        rt_fix();
+    }
+    audio_hold_this_thread(0);
+    win32_hold_frees(0);
+    game_hold_side_threads(0);
+    s_fb_held_ms += now_ms() - t_hold;
+    return shown;
+}
+
 /* One tick: the in-between picture, presented; the restore; the real picture,
  * presented half a tick later by the loop's own swap. */
 static void sample_interp(int parm)
@@ -2440,48 +2671,58 @@ static void sample_interp(int parm)
         s_have_prev = 1;
         return;
     }
-    th = now_ms();
-    game_hold_side_threads(1);
-    win32_hold_frees(1);
-    audio_hold_this_thread(1);
-    tw = now_ms();
-    if (s_prof)
-        pr_add(&s_pr_hold, tw - th);
-    if (s_state_mode && s_have_prev_state) {
-        snapshot_and_blend();
-        rt_fix();
-    } else {
+    if (s_inb_n > 1 && !s_have_prev_state) {
+        /* Nothing to blend from: no in-between, only the next tick's N. */
         snapshot(&s_before);
-    }
-    s_ip_ms_snap += now_ms() - tw;
-    s_get_state(s_state_blob);
-    if (s_state_mode && s_have_prev_state) {
-        if (s_orig_sky && s_sky_seen > 1) {
-            s_ip_mode = 3;             /* not a Work call: do not record it */
-            s_orig_sky(lerp_angle(s_sky_args[0][0], s_sky_args[1][0]),
-                       lerp_angle(s_sky_args[0][1], s_sky_args[1][1]),
-                       lerp_angle(s_sky_args[0][2], s_sky_args[1][2]));
-            s_ip_mode = 0;
+        s_get_state(s_state_blob);
+        inb_ok = 0;
+        ti = now_ms();
+    } else if (s_inb_n > 1) {
+        inb_ok = hydro_inbetweens(parm, &ti);
+    } else {
+        th = now_ms();
+        game_hold_side_threads(1);
+        win32_hold_frees(1);
+        audio_hold_this_thread(1);
+        tw = now_ms();
+        if (s_prof)
+            pr_add(&s_pr_hold, tw - th);
+        if (s_state_mode && s_have_prev_state) {
+            snapshot_and_blend();
+            rt_fix();
+        } else {
+            snapshot(&s_before);
         }
+        s_ip_ms_snap += now_ms() - tw;
+        s_get_state(s_state_blob);
+        if (s_state_mode && s_have_prev_state) {
+            if (s_orig_sky && s_sky_seen > 1) {
+                s_ip_mode = 3;             /* not a Work call: do not record it */
+                s_orig_sky(lerp_angle(s_sky_args[0][0], s_sky_args[1][0]),
+                           lerp_angle(s_sky_args[0][1], s_sky_args[1][1]),
+                           lerp_angle(s_sky_args[0][2], s_sky_args[1][2]));
+                s_ip_mode = 0;
+            }
+        }
+        s_inb_mode = s_state_mode ? 3 : 2;
+        s_cut_checked = 0;
+        spec_begin();
+        th = now_ms();
+        inb_ok = guarded(inbetween_draw, parm);
+        if (s_prof)
+            pr_add(&s_pr_draw, now_ms() - th);
+        s_ip_mode = 0;
+        if (inb_ok)
+            present_inbetween();
+        spec_end();
+        ti = now_ms();
+        mark_dirty(&s_before);
+        restore_dirty(s_before.p);
+        s_ip_ms_restore += now_ms() - ti;
+        audio_hold_this_thread(0);
+        win32_hold_frees(0);
+        game_hold_side_threads(0);
     }
-    s_inb_mode = s_state_mode ? 3 : 2;
-    s_cut_checked = 0;
-    spec_begin();
-    th = now_ms();
-    inb_ok = guarded(inbetween_draw, parm);
-    if (s_prof)
-        pr_add(&s_pr_draw, now_ms() - th);
-    s_ip_mode = 0;
-    if (inb_ok)
-        present_inbetween();
-    spec_end();
-    ti = now_ms();
-    mark_dirty(&s_before);
-    restore_dirty(s_before.p);
-    s_ip_ms_restore += now_ms() - ti;
-    audio_hold_this_thread(0);
-    win32_hold_frees(0);
-    game_hold_side_threads(0);
     s_set_state(s_state_blob);
     if (s_state_mode)
         s_have_prev_state = keep_prev();
@@ -2823,6 +3064,64 @@ static int camera_cut_in_snapshots(void)
 }
 
 /* The in-between picture: blend, draw by the script, present, restore. */
+/* frame_rate 120/240 for Offroad: hydro_inbetweens() with the script's draw,
+ * and the camera-cut test once, on the snapshots, which no slot changes. */
+static int or_inbetweens(double *ti)
+{
+    double th, tw, t_hold, started = -1.0;
+    int k = s_fb_slot, shown = 0, ok;
+
+    t_hold = th = now_ms();
+    game_hold_side_threads(1);
+    win32_hold_frees(1);
+    audio_hold_this_thread(1);
+    tw = now_ms();
+    if (s_prof)
+        pr_add(&s_pr_hold, tw - th);
+    s_fb_slots_dropped += (uint64_t)(k - 1);
+    s_alpha = (float)k / (float)(s_inb_n + 1);
+    snapshot_and_blend();
+    s_ip_ms_snap += now_ms() - tw;
+    trace_span();
+    s_get_state(s_state_blob);
+    if (camera_cut_in_snapshots()) {
+        s_cuts++;
+        k = 0;
+    }
+    for (;;) {
+        s_ip_mode = 3;
+        spec_begin();
+        ok = 0;
+        if (k) {
+            th = now_ms();
+            ok = guarded(script_draw, 0);
+            if (s_prof)
+                pr_add(&s_pr_draw, now_ms() - th);
+        }
+        s_ip_mode = 0;
+        if (ok) {
+            present_slot(k, started);
+            shown = 1;
+        }
+        spec_end();
+        *ti = now_ms();
+        mark_dirty(&s_before);
+        restore_dirty(s_before.p);
+        s_ip_ms_restore += now_ms() - *ti;
+        if (!ok || !(k = next_slot(k)))
+            break;
+        started = slot_start(k);
+        s_alpha = (float)k / (float)(s_inb_n + 1);
+        s_set_state(s_state_blob);
+        reblend();
+    }
+    audio_hold_this_thread(0);
+    win32_hold_frees(0);
+    game_hold_side_threads(0);
+    s_fb_held_ms += now_ms() - t_hold;
+    return shown;
+}
+
 static void or_interp(void)
 {
     double t0 = now_ms(), ti, tw, th;
@@ -2853,39 +3152,43 @@ static void or_interp(void)
         }
         return;
     }
-    th = now_ms();
-    game_hold_side_threads(1);
-    win32_hold_frees(1);
-    audio_hold_this_thread(1);
-    tw = now_ms();
-    if (s_prof)
-        pr_add(&s_pr_hold, tw - th);
-    snapshot_and_blend();
-    s_ip_ms_snap += now_ms() - tw;
-    trace_span();
-    s_get_state(s_state_blob);
-    s_ip_mode = 3;
-    spec_begin();
-    if (camera_cut_in_snapshots()) {
-        s_cuts++;
-        ok = 0;
+    if (s_inb_n > 1) {
+        ok = or_inbetweens(&ti);
     } else {
         th = now_ms();
-        ok = guarded(script_draw, 0);
+        game_hold_side_threads(1);
+        win32_hold_frees(1);
+        audio_hold_this_thread(1);
+        tw = now_ms();
         if (s_prof)
-            pr_add(&s_pr_draw, now_ms() - th);
+            pr_add(&s_pr_hold, tw - th);
+        snapshot_and_blend();
+        s_ip_ms_snap += now_ms() - tw;
+        trace_span();
+        s_get_state(s_state_blob);
+        s_ip_mode = 3;
+        spec_begin();
+        if (camera_cut_in_snapshots()) {
+            s_cuts++;
+            ok = 0;
+        } else {
+            th = now_ms();
+            ok = guarded(script_draw, 0);
+            if (s_prof)
+                pr_add(&s_pr_draw, now_ms() - th);
+        }
+        s_ip_mode = 0;
+        if (ok)
+            present_inbetween();
+        spec_end();
+        ti = now_ms();
+        mark_dirty(&s_before);
+        restore_dirty(s_before.p);
+        s_ip_ms_restore += now_ms() - ti;
+        audio_hold_this_thread(0);
+        win32_hold_frees(0);
+        game_hold_side_threads(0);
     }
-    s_ip_mode = 0;
-    if (ok)
-        present_inbetween();
-    spec_end();
-    ti = now_ms();
-    mark_dirty(&s_before);
-    restore_dirty(s_before.p);
-    s_ip_ms_restore += now_ms() - ti;
-    audio_hold_this_thread(0);
-    win32_hold_frees(0);
-    game_hold_side_threads(0);
     s_set_state(s_state_blob);
     s_have_prev_state = keep_prev();
     s_ip_ticks++;
@@ -3018,15 +3321,15 @@ static int install_script(unsigned samples, int interp)
         LOGE("drawreplay: could not patch the draw phase's two call sites");
         return 0;
     }
-    s_interp = interp;
-    s_state_mode = interp;
+    s_interp = interp != 0;
+    s_state_mode = interp != 0;
     LOGI("drawreplay: %s's draw phase is a derived script of %u steps; "
          "0x%08X begins it and 0x%08X presents it", G->id, G->draw_step_count,
          G->draw_phase_site, G->draw_swap_site);
     if (interp)
         LOGI("drawinterp: ON, blending the game's STATE; every tick presents "
-             "a scripted in-between picture and then the game's own, half a "
-             "tick apart");
+             "%d scripted in-between picture(s) and then the game's own, "
+             "%d to a tick", s_inb_n, s_inb_n + 1);
     else
         LOGI("drawreplay: replaying the %u draw phases after the first %u",
              samples, s_skip);
@@ -3072,6 +3375,9 @@ static void __cdecl dr_site(int parm)
 int drawreplay_install(unsigned samples, unsigned skip, int control,
                        int interp, int interp_state)
 {
+    /* More than one in-between a tick blends the state; the matrix blend is
+     * the one-picture diagnostic it replaced. */
+    s_inb_n = interp > 1 && interp_state ? interp : 1;
     if (g_cfg.draw_replay_watch && g_cfg.draw_replay_watch_pages) {
         s_watch_lo = g_cfg.draw_replay_watch & ~0xFFFu;
         s_watch_hi = s_watch_lo + 0x1000u * g_cfg.draw_replay_watch_pages;
@@ -3233,10 +3539,11 @@ int drawreplay_install(unsigned samples, unsigned skip, int control,
         }
         s_interp = 1;
         LOGI("drawinterp: blending %s", interp_state ?
-             "the game's STATE ([graphics] frame_rate = 60); camera angles and the "
+             "the game's STATE ([graphics] frame_rate); camera angles and the "
              "sky by their arguments" : "the draw's matrices and camera");
-        LOGI("drawinterp: ON. Every race tick presents a blended in-between "
-             "picture and then the real one, half a tick apart, in race and attract");
+        LOGI("drawinterp: ON. Every race tick presents %d blended in-between "
+             "picture(s) and then the real one, %d to a tick, in race and "
+             "attract", s_inb_n, s_inb_n + 1);
     }
     s_budget = samples;
     s_skip = skip;

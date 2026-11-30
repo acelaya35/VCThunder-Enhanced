@@ -961,6 +961,8 @@ static const struct { const char *key, *value, *text; } k_choice_text[] = {
     { "texmag",           "catmull_rom", "Smooth (Catmull-Rom)" },
     { "frame_rate",       "30",          "30 Hz"                },
     { "frame_rate",       "60",          "60 Hz"                },
+    { "frame_rate",       "120",         "120 Hz"               },
+    { "frame_rate",       "240",         "240 Hz"               },
     { "vsync",            "off",         "Off - for variable refresh" },
     { "vsync",            "auto",        "On"                   },
     { "widescreen_hud",   "centre",      "4:3 - original"       },

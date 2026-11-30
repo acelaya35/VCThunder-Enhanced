@@ -746,9 +746,24 @@ __declspec(dllexport) int shim_run(void)
     /* After the profiler, whose timer on _mesh3d_DetermineLod it refuses to
      * overwrite. */
     lod_install(g_cfg.lod_distance);
-    drawreplay_install(g_cfg.draw_replay, g_cfg.draw_replay_start,
-                       g_cfg.draw_replay_control,
-                       strcmp(g_cfg.frame_rate, "60") == 0, 1);
+    {
+        /* In-betweens a tick: the 30 Hz tick's share of the rate, less the
+         * game's own picture. */
+        unsigned hz = (unsigned)strtoul(g_cfg.frame_rate, NULL, 10);
+        int inb = hz == 60 ? 1 : hz == 120 ? 3 : hz == 240 ? 7 : 0;
+        DEVMODEA dm;
+
+        drawreplay_install(g_cfg.draw_replay, g_cfg.draw_replay_start,
+                           g_cfg.draw_replay_control, inb, 1);
+        memset(&dm, 0, sizeof dm);
+        dm.dmSize = sizeof dm;
+        if (inb && EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm) &&
+            dm.dmDisplayFrequency > 1 && hz > dm.dmDisplayFrequency + 1)
+            LOGW("drawinterp: frame_rate = %u, but the main display shows "
+                 "%lu Hz: the pictures between are drawn and only that many "
+                 "a second reach the screen", hz,
+                 (unsigned long)dm.dmDisplayFrequency);
+    }
 
     /* Last, because it has to see every patch this host installs, and before
      * the dry-run exit, because the comparison it makes needs no game thread:

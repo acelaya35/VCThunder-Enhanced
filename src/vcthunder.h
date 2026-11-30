@@ -231,7 +231,8 @@ int      audio_held(void);
 #define VCT_LOD_DISTANCE_MAX 500u
 int      lod_install(unsigned percent);
 
-/* drawreplay.c: in-between pictures (frame_rate = 60), and the replay check. */
+/* drawreplay.c: in-between pictures (frame_rate), and the replay check.
+ * `interp` is the in-betweens a tick: 0 off, 1 at 60 Hz, 3 at 120, 7 at 240. */
 int      drawreplay_install(unsigned samples, unsigned skip, int control,
                             int interp, int interp_state);
 void     drawreplay_swapped(uint64_t before_qpc, uint64_t after_qpc);
@@ -897,7 +898,7 @@ typedef struct {
     char dongle[8];       /* auto | virtual | off: the key a title asks for */
     char upscale_2d[16];  /* bilinear | catmull_rom | fsr1, above 1x       */
     char texmag[16];      /* bilinear | catmull_rom: 3D textures, above 1x */
-    char frame_rate[4];   /* 30 | 60: 60 adds an in-between picture each tick */
+    char frame_rate[4];   /* 30 | 60 | 120 | 240: 1, 3 or 7 in-betweens a tick */
     char vsync[8];        /* auto | off: tear-free presentation, or immediate */
     /* Which entry of the GAME'S OWN video-mode table _init3dfx_Init selects.
      * -1 = whatever the game asked for, which is the cabinet's mode 1. Mode 2

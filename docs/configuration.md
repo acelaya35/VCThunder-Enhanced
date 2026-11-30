@@ -203,6 +203,13 @@ in-between would make the game's tick late it is skipped, so a machine that cann
 30 fps rather than slowing the game. Some motion stays at 30: particles, the water's own animation,
 HUD animation.
 
+`120` and `240` draw three and seven in-betweens a tick, each the game's draw on its state that
+fraction of the way between the two ticks, on an even grid that ends at the real picture. A picture
+that cannot be ready by its moment is not drawn and the one before stays up a little longer, so
+every picture shown is still at its own moment and the game never runs late. They need a display
+that fast; on a slower one the extra pictures are drawn and the log says that only the display's
+rate reach it. Real frames reach the screen up to a tick later than at `30`.
+
 `vsync` is `auto` (the default) or `off`, and acts on the GPU renderer. `auto` shows each picture
 at the display's next refresh, so the screen never tears, without making the game wait for the
 display: its speed is unchanged. `off` puts each picture up the moment it is ready. That tears on
@@ -540,7 +547,7 @@ trims (§4.3.1).
 | `texmag` | `catmull_rom` | `bilinear` \| `catmull_rom`; 3D textures above `render_scale` 1 (§3.2) |
 | `lod_distance` | `100` | 100..500 %: each mesh keeps its detail that much further away; 500 never lowers it. Hydro and Offroad; picture only, never the race |
 | `fog_distance` | `100` | 100..300 %: the fog closes in that much further away, in every renderer. It shows more of each course, and can show where a course stops being drawn |
-| `frame_rate` | `30` | `30` \| `60`; 60 draws an interpolated picture between the game's own (§3.4) |
+| `frame_rate` | `30` | `30` \| `60` \| `120` \| `240`; 60 draws an interpolated picture between the game's own, 120 three and 240 seven, each at its own moment; a picture that cannot be ready in time is skipped, never late (§3.4) |
 | `vsync` | `auto` | `auto` \| `off`; `auto` never tears, `off` is for G-Sync/FreeSync; GPU only (§3.4) |
 | `aspect` | `raster` | `raster` \| `4:3` \| `16:9` \| `stretch`; `4:3` turns `widescreen` off |
 | `bezel` | `off` | a PNG path, relative to the pack; usually per title, and the one `[uarctic.*]` key (§3.2) |

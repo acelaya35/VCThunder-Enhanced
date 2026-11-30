@@ -91,9 +91,10 @@ SETTING("graphics", "fog_distance",
              "original game; further can show where a course stops being "
              "drawn."))
 SETTING("graphics", "frame_rate",
-        STORE(VCT_STORE_ENUM, frame_rate, "30", "30|60", 0, 0),
+        STORE(VCT_STORE_ENUM, frame_rate, "30", "30|60|120|240", 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Frame rate", ST_ENUM, SF_UNSHIPPED, WARNING_NONE,
-             "30 Hz is the original game. 60 Hz is smoother."))
+             "30 Hz is the original game. 60, 120 and 240 Hz draw pictures "
+             "between its own; 120 and 240 need a screen that fast."))
 SETTING("graphics", "vsync",
         STORE(VCT_STORE_ENUM, vsync, "auto", "off|auto", 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Force vsync", ST_ENUM,
