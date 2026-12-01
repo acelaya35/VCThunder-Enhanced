@@ -1,7 +1,7 @@
 /* boost.c -- [graphics] boost_effect: what a long boost feels like.
  * SPDX-License-Identifier: MIT.  Copyright (c) 2026 VCThunder contributors.
  *
- * Two effects, both off by default and both driven by the local racer's boost
+ * Three effects, at the one level, all off by default and both driven by the local racer's boost
  * as game.h's boost_* chain reports it (boost_detect(), the detector the
  * force feedback uses, with a state of its own):
  *
@@ -12,6 +12,8 @@
  *    already widens its own -- _race_UpdateDynamics adds _Racer_fDeltaFOV
  *    times a racer term every frame -- and a second widening on top of the
  *    game's would count the same speed twice.
+ *  - The picture's edges streak outward while the boost fires: the GPU
+ *    renderer's speed blur (vglSpeedBlur), which eases it in and out.
  *  - The sound muffles as a boost goes on: a low-pass that closes over
  *    BOOST_G_RAMP_S of continuous boost and opens again quickly after
  *    (audio.c). Both titles; it shapes the mix, never a voice.
@@ -42,7 +44,8 @@ static const struct {
     { "intense", 18.0f, 0.95f },
 };
 
-static int            s_on, s_fov_on;
+static int            s_on, s_fov_on, s_blur_on;
+static int            s_blur_sent = -1;
 static float          s_fov_max_deg, s_muffle_max;
 static float          s_fov_deg, s_g, s_g_sent = -1.0f;
 static int            s_bin_sent;
@@ -74,11 +77,14 @@ void boost_install(void)
 {
     if (!level(&s_fov_max_deg, &s_muffle_max))
         return;                         /* off: nothing runs */
+    s_blur_on = 1;
     if (!game_require("boost effect", "the boost chain (game.h boost_*)",
                       G->boost_root && G->boost_kind ? G->boost_root : 0))
         return;
     s_on = 1;
     s_fov_on = boost_wants_fov();
+    LOGI("boost effect: the picture's edges streak while boosting (the GPU "
+         "renderer's speed blur)");
     LOGI("boost effect: %s; %s, the sound muffled by up to %.0f%% over a "
          "%.0f s boost", g_cfg.boost_effect,
          s_fov_on ? "the view widens while boosting" :
@@ -110,6 +116,15 @@ void boost_frame(void)
         s_g = 1.0f;
     if (!firing && s_g < 0.002f)
         s_g = 0.0f;
+    /* The speed blur: on while the boost fires, the renderer easing it at
+     * the level the host passed it (VCGLIDE_SPEED_BLUR). */
+    if (s_blur_on) {
+        int want = firing ? 1000 : 0;
+        if (want != s_blur_sent) {
+            s_blur_sent = want;
+            glide_speed_blur(want);
+        }
+    }
     if (fabsf(s_g - s_g_sent) > 0.001f || (s_g == 0.0f && s_g_sent != 0.0f)) {
         s_g_sent = s_g;
         audio_set_boost_muffle(s_g * s_muffle_max);

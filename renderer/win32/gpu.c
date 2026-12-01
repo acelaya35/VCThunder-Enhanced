@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 
 #include "../core/vgl.h"
@@ -87,6 +88,14 @@ static SDL_GPUShader *s_sky_mask_ps, *s_sun_find_ps, *s_shafts_ps;
 static SDL_GPUGraphicsPipeline *s_ao_pipe, *s_depth_fx_pipe;
 static SDL_GPUGraphicsPipeline *s_sky_mask_pipe, *s_sun_find_pipe;
 static SDL_GPUGraphicsPipeline *s_shafts_pipe;
+static SDL_GPUShader *s_speed_blur_ps;
+static SDL_GPUGraphicsPipeline *s_speed_blur_pipe;
+/* [graphics] speed_blur: how much the host's boost asks for (0..1000,
+ * vglSpeedBlur), eased toward per displayed picture so a 30 Hz signal moves
+ * smoothly at 240. */
+static volatile LONG s_speed_target;
+static float s_speed_now;
+static LARGE_INTEGER s_speed_last;
 static SDL_GPUGraphicsPipeline *s_aa_pipe, *s_bloom_down_pipe;
 static SDL_GPUGraphicsPipeline *s_bloom_blur_pipe, *s_post_final_pipe;
 static SDL_GPUGraphicsPipeline *s_crt_pipe;
@@ -863,11 +872,11 @@ int vgl_gpu_preload(void)
                                 n, 1); \
     if (s_##name##_ps) s_##name##_pipe = layer_pipeline(s_##name##_ps, 0, 0, 1)
     FX(ao, 1); FX(depth_fx, 2);
-    FX(sky_mask, 2); FX(sun_find, 1); FX(shafts, 3);
+    FX(sky_mask, 2); FX(sun_find, 1); FX(shafts, 3); FX(speed_blur, 1);
 #undef FX
     if (!s_aa_pipe || !s_bloom_down_pipe || !s_bloom_blur_pipe ||
         !s_post_final_pipe || !s_crt_ps || !s_ao_pipe || !s_depth_fx_pipe || !s_sky_mask_pipe || !s_sun_find_pipe ||
-        !s_shafts_pipe)
+        !s_shafts_pipe || !s_speed_blur_pipe)
         vgl_log(0, "gpu: a post-processing pass could not be made (%s); the "
                    "picture is shown without it", SDL_GetError());
     s_ready = 1;
@@ -941,7 +950,8 @@ static int create_targets(int scale)
      * the 2D apart from the scene, which is what the layer is, so it uses
      * the layer at 1x too. */
     s_layered = scale > 1 || vgl_cfg.antialias || vgl_cfg.bloom ||
-                vgl_cfg.grade || vgl_cfg.ao || vgl_cfg.shafts;
+                vgl_cfg.grade || vgl_cfg.ao || vgl_cfg.shafts ||
+                vgl_cfg.speed_blur;
     if (s_layered && !layer_create_targets())
         return 0;
     return s_color[0] && s_color[1] && s_depth && s_native &&
@@ -1452,9 +1462,9 @@ int vgl_gpu_open(void *caller_window, int w, int h, int raster_w, int raster_h,
     if (s_scale > 1)
         vgl_log(0, "gpu: 2D layer magnified by %s, 3D textures by %s",
                 vgl_cfg.upscale_2d, vgl_cfg.texmag);
-    vgl_log(0, "gpu: anti-aliasing %s, ambient occlusion %d, bloom %d, sun "
-               "shafts %d, colour grading %d, crt %d",
-            vgl_cfg.antialias ? "on" : "off", vgl_cfg.ao,
+    vgl_log(0, "gpu: anti-aliasing %s, ambient occlusion %d, speed blur %d, "
+               "bloom %d, sun shafts %d, colour grading %d, crt %d",
+            vgl_cfg.antialias ? "on" : "off", vgl_cfg.ao, vgl_cfg.speed_blur,
             vgl_cfg.bloom, vgl_cfg.shafts, vgl_cfg.grade, vgl_cfg.crt);
     vgl_log(0, "gpu: 3D textures filtered %s",
             vgl_cfg.anisotropy > 1 ? "anisotropically" : "at Glide's own level");
@@ -1865,6 +1875,34 @@ static void build_vertices(float vd[12][4], const float *const v[3],
         tie_compensate(vd, nudge);
 }
 
+void __stdcall vglSpeedBlur(int permille)
+{
+    InterlockedExchange(&s_speed_target,
+                        permille < 0 ? 0 : permille > 1000 ? 1000 : permille);
+}
+
+/* The blur's amount for this picture: eased toward the target, about 60 ms
+ * in and 200 ms out, by the time since the last picture. */
+static float speed_amount(void)
+{
+    LARGE_INTEGER now;
+    float target = (float)s_speed_target / 1000.0f, dt = 1.0f / 60.0f, tau;
+
+    QueryPerformanceCounter(&now);
+    if (s_speed_last.QuadPart && s_clock_freq.QuadPart &&
+        now.QuadPart > s_speed_last.QuadPart)
+        dt = (float)((double)(now.QuadPart - s_speed_last.QuadPart) /
+                     (double)s_clock_freq.QuadPart);
+    s_speed_last = now;
+    if (dt > 0.1f)
+        dt = 0.1f;
+    tau = target > s_speed_now ? 0.06f : 0.2f;
+    s_speed_now += (target - s_speed_now) * (1.0f - expf(-dt / tau));
+    if (target == 0.0f && s_speed_now < 0.002f)
+        s_speed_now = 0.0f;
+    return s_speed_now;
+}
+
 void __stdcall vglSunScope(int on)
 {
     if (on) {
@@ -2208,7 +2246,9 @@ static int post_scene(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *pre,
     int grade = vgl_cfg.grade != 0;
     int final = (bloom || shafts || grade) && s_post_final_pipe;
     int depthfx = ao;
-    int passes = aa + depthfx + final, n = 0, ok = 1;
+    float speed = vgl_cfg.speed_blur && s_speed_blur_pipe ? speed_amount() : 0.0f;
+    int blur = speed > 0.0f;
+    int passes = aa + depthfx + blur + final, n = 0, ok = 1;
     unsigned bw = (unsigned)(rw + 3) / 4u, bh = (unsigned)(rh + 3) / 4u;
     unsigned hw = (unsigned)(rw + 1) / 2u, hh = (unsigned)(rh + 1) / 2u;
     unsigned ox = (unsigned)(s_rx * s_scale), oy = (unsigned)(s_ry * s_scale);
@@ -2262,6 +2302,18 @@ static int post_scene(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *pre,
         dst = NEXT();
         layer_quadn(dst, SDL_GPU_LOADOP_DONT_CARE, NULL, s_depth_fx_pipe, src,
                     2, &ps, NULL);
+        cur = dst;
+    }
+    if (blur) {
+        static const float blur_k[4] = { 0.0f, 0.045f, 0.08f, 0.12f };
+        SDL_GPUTexture *dst = NEXT();
+
+        memset(&ps, 0, sizeof ps);
+        ps.u[0][0] = (unsigned)rw;
+        ps.u[0][1] = (unsigned)rh;
+        put_f(&ps, 0, 2, speed * blur_k[vgl_cfg.speed_blur]);
+        layer_quadn_s(dst, SDL_GPU_LOADOP_DONT_CARE, NULL, s_speed_blur_pipe,
+                      &cur, 1, &ps, NULL, present_sampler());
         cur = dst;
     }
     if (!final)

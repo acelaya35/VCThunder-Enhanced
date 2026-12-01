@@ -577,7 +577,7 @@ trims (§4.3.1).
 | `anisotropy` | `8` | 1..16; 1 is off. 3D textures seen edge-on, GPU only (§3.2) |
 | `lod_distance` | `100` | 100..500 %: each mesh keeps its detail that much further away; 500 never lowers it. Hydro and Offroad; picture only, never the race |
 | `fog_distance` | `100` | 100..300 %: the fog closes in that much further away, in every renderer. It shows more of each course, and can show where a course stops being drawn |
-| `boost_effect` | `off` | `off` \| `subtle` \| `normal` \| `intense`: while boosting, Hydro's view widens 6, 12 or 18 degrees (Offroad widens its own with speed), and in both games the sound muffles as a boost goes on, fully after 20 s of it |
+| `boost_effect` | `off` | `off` \| `subtle` \| `normal` \| `intense`: while boosting, the edges of the 3D picture streak outward from the point ahead (GPU only; the centre and the HUD stay sharp), Hydro's view widens 6, 12 or 18 degrees (Offroad widens its own with speed), and in both games the sound muffles as a boost goes on, fully after 20 s of it |
 | `frame_rate` | `30` | `30` \| `60` \| `120` \| `240`; 60 draws an interpolated picture between the game's own, 120 three and 240 seven, each at its own moment; a picture that cannot be ready in time is skipped, never late (§3.4) |
 | `vsync` | `auto` | `auto` \| `off`; `auto` never tears, `off` is for G-Sync/FreeSync; GPU only (§3.4) |
 | `aspect` | `raster` | `raster` \| `4:3` \| `16:9` \| `stretch`; `4:3` turns `widescreen` off |

@@ -741,6 +741,8 @@ void arctic_mods_redirect(char *path, size_t cap);
 /* glide_bind.c: an HD picture for the texture whose largest level has key
  * (asset_codec.c's tex_hd_key). */
 int  glide_set_hd_texture(uint64_t key, const uint8_t *rgba, int w, int h);
+/* [graphics] boost_effect's speed blur: on (1000) or off (0), boost.c. */
+void glide_speed_blur(int permille);
 /* Around the game's own lens-flare draw: its first quad is the sun. */
 void glide_sun_scope(int on);
 void tex_mods_opened(const char *path, HANDLE h, DWORD access);

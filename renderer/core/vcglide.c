@@ -363,6 +363,8 @@ void vgl_init(void)
     vgl_cfg.ao = vgl_cfg.ao != 0;
     vgl_cfg.shafts         = (int)cfg_num("VCGLIDE_SHAFTS", 0);
     if (vgl_cfg.shafts < 0 || vgl_cfg.shafts > 2) vgl_cfg.shafts = 0;
+    vgl_cfg.speed_blur     = (int)cfg_num("VCGLIDE_SPEED_BLUR", 0);
+    if (vgl_cfg.speed_blur < 0 || vgl_cfg.speed_blur > 3) vgl_cfg.speed_blur = 0;
     vgl_cfg.crt            = (int)cfg_num("VCGLIDE_CRT", 0);
     if (vgl_cfg.crt < 0 || vgl_cfg.crt > 2) vgl_cfg.crt = 0;
     vgl_cfg.anisotropy     = (int)cfg_num("VCGLIDE_ANISOTROPY", 1);

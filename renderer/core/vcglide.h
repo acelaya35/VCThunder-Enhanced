@@ -49,6 +49,7 @@ typedef struct {
     int      crt;               /* 0 off, 1 scanlines, 2 the whole tube      */
     int      ao;                /* ambient occlusion: 0 off, 1 on            */
     int      shafts;            /* sun shafts: 0 off, 1 subtle, 2 strong     */
+    int      speed_blur;        /* 0 off, 1 subtle, 2 normal, 3 strong       */
     int      anisotropy;        /* 1 (Glide's own LOD) .. 16: the GPU
                                  * backend's taps along a surface seen edge-on */
     char     vsync[8];          /* auto | off: the GPU swapchain's present mode */

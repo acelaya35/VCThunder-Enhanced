@@ -564,6 +564,11 @@ static void vcglide_configure(void)
     SetEnvironmentVariableA("VCGLIDE_SHAFTS",
                             !strcmp(g_cfg.sun_shafts, "subtle") ? "1" :
                             !strcmp(g_cfg.sun_shafts, "strong") ? "2" : "0");
+    /* [graphics] boost_effect's speed blur, at its own level. */
+    SetEnvironmentVariableA("VCGLIDE_SPEED_BLUR",
+                            !_stricmp(g_cfg.boost_effect, "subtle") ? "1" :
+                            !_stricmp(g_cfg.boost_effect, "normal") ? "2" :
+                            !_stricmp(g_cfg.boost_effect, "intense") ? "3" : "0");
     SetEnvironmentVariableA("VCGLIDE_CRT",
                             !strcmp(g_cfg.crt, "scanlines") ? "1" :
                             !strcmp(g_cfg.crt, "full") ? "2" : "0");
@@ -632,6 +637,20 @@ int glide_set_hd_texture(uint64_t key, const uint8_t *rgba, int w, int h)
     if (!fn)
         return 0;
     return fn((uint32_t)key, (uint32_t)(key >> 32), rgba, w, h);
+}
+
+void glide_speed_blur(int permille)
+{
+    typedef void (__stdcall *speed_fn)(int);
+    static speed_fn fn;
+    static int looked;
+
+    if (!looked && s_glide) {
+        looked = 1;
+        fn = (speed_fn)(void *)GetProcAddress(s_glide, "vglSpeedBlur@4");
+    }
+    if (fn)
+        fn(permille);
 }
 
 void glide_sun_scope(int on)

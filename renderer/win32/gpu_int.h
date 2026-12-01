@@ -152,5 +152,9 @@ void layer_quadn(SDL_GPUTexture *dst, SDL_GPULoadOp load,
                  SDL_GPUTexture *depth, SDL_GPUGraphicsPipeline *pipe,
                  SDL_GPUTexture *const *src, unsigned nsrc,
                  const ps_data_t *ps, const float *r);
+void layer_quadn_s(SDL_GPUTexture *dst, SDL_GPULoadOp load,
+                   SDL_GPUTexture *depth, SDL_GPUGraphicsPipeline *pipe,
+                   SDL_GPUTexture *const *src, unsigned nsrc,
+                   const ps_data_t *ps, const float *r, SDL_GPUSampler *smp);
 
 #endif /* VGL_GPU_INT_H */

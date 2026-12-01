@@ -210,6 +210,15 @@ void layer_quadn(SDL_GPUTexture *dst, SDL_GPULoadOp load,
                  SDL_GPUTexture *const *src, unsigned nsrc,
                  const ps_data_t *ps, const float *r)
 {
+    layer_quadn_s(dst, load, depth, pipe, src, nsrc, ps, r, NULL);
+}
+
+/* The same, sampling through `smp` (NULL: texel for texel). */
+void layer_quadn_s(SDL_GPUTexture *dst, SDL_GPULoadOp load,
+                   SDL_GPUTexture *depth, SDL_GPUGraphicsPipeline *pipe,
+                   SDL_GPUTexture *const *src, unsigned nsrc,
+                   const ps_data_t *ps, const float *r, SDL_GPUSampler *smp)
+{
     SDL_GPUColorTargetInfo ct;
     SDL_GPUDepthStencilTargetInfo dt;
     SDL_GPUTextureSamplerBinding bind[3];
@@ -239,7 +248,7 @@ void layer_quadn(SDL_GPUTexture *dst, SDL_GPULoadOp load,
     SDL_BindGPUGraphicsPipeline(pass, pipe);
     for (k = 0; k < nsrc && k < 3; k++) {
         bind[k].texture = src[k];
-        bind[k].sampler = point_sampler();
+        bind[k].sampler = smp ? smp : point_sampler();
     }
     if (nsrc)
         SDL_BindGPUFragmentSamplers(pass, 0, bind, nsrc < 3 ? nsrc : 3);

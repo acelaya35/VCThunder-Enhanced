@@ -805,6 +805,31 @@ float4 shafts_ps(CopyOut i) : SV_Target0
     return float4(sum / 40.0 * 3.0 * sun.z, 1.0);
 }
 
+/* [graphics] speed_blur: while boosting, the scene streaked outward from
+ * the point ahead, nothing at the centre and most at the edges, as at
+ * speed the world passes fastest at the sides. tex0 the scene through a
+ * filtered sampler; pd[0].xy its size, pd[0].z the streak's length as a
+ * share of the distance from the centre (asfloat). */
+float4 speed_blur_ps(CopyOut i) : SV_Target0
+{
+    float2 size = float2(pd[0].xy);
+    float2 uv = i.pos.xy / size;
+    float len = asfloat(pd[0].z);
+    float4 m = tex0.SampleLevel(smp0, uv, 0.0);
+    float2 c = float2(0.5, 0.45);
+    float2 d = uv - c;
+    float r = length(d * float2(size.x / size.y, 1.0));
+    float edge = smoothstep(0.12, 0.6, r);
+    if (len * edge <= 0.0005)
+        return m;
+    float3 sum = 0.0;
+    [unroll] for (int k = 0; k < 12; k++) {
+        float t = float(k) / 11.0;
+        sum += tex0.SampleLevel(smp0, uv - d * (len * edge * t), 0.0).rgb;
+    }
+    return float4(sum / 12.0, m.a);
+}
+
 /* The scene on its way to the display: tex0 the scene, texel for pixel;
  * tex1 the blurred bloom and tex2 the shafts, both at a quarter of its size,
  * screened over it at pd[0].z and pd[1].w (asfloat); then [graphics]
