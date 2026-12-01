@@ -261,6 +261,9 @@ const char *arctic_fs_route(const char *in, char *out, size_t cap, int mode,
                              (fs_access_t)mode))
             return too_long(in, why);
     }
+    /* An edited texture (arctic_mods.c) is read from its converted copy. */
+    if (mode == FS_READ)
+        arctic_mods_redirect(out, cap);
     LOGT("arctic: %s [%s] -> [%s] (%s)", why, in, out,
          mode == FS_WRITE ? "write" : mode == FS_DELETE ? "delete" : "read");
     return out;

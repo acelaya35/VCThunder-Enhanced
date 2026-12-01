@@ -380,9 +380,9 @@ static uint32_t fmt_bpp(uint32_t fmt)
 {
     switch (fmt) {
     case TEX_RGB_332: case TEX_A_8: case TEX_I_8: case TEX_AI_44:
-    case TEX_P_8:
+    case TEX_P_8: case TEX_YIQ_422:
         return 1;
-    case TEX_ARGB_8332: case TEX_RGB_565: case TEX_ARGB_1555:
+    case TEX_ARGB_8332: case TEX_AYIQ_8422: case TEX_RGB_565: case TEX_ARGB_1555:
     case TEX_ARGB_4444: case TEX_AI_88: case TEX_AP_88:
         return 2;
     default:
@@ -391,6 +391,49 @@ static uint32_t fmt_bpp(uint32_t fmt)
 }
 
 static int fmt_paletted(uint32_t fmt) { return fmt == TEX_P_8 || fmt == TEX_AP_88; }
+static int fmt_yiq(uint32_t fmt) { return fmt == TEX_YIQ_422 || fmt == TEX_AYIQ_8422; }
+
+/* The colour of YIQ texel v (Y 7:4, I 3:2, Q 1:0) under a packed NCC table:
+ * words 0-3 the sixteen Y bytes, 4-7 and 8-11 I and Q, each
+ * {r[26:18], g[17:9], b[8:0]} nine-bit signed; each channel is Y + I + Q,
+ * clamped (Glide 3.0 Programming Guide, Table 10.1). */
+static int s9_(uint32_t v) { return (v & 0x100u) ? (int)v - 512 : (int)v; }
+
+static void ncc_rgb(const uint8_t *tab, uint32_t v, uint8_t *px)
+{
+    int y = tab[(v >> 4) & 15], c;
+    uint32_t iw = rd32(tab + 16 + 4 * ((v >> 2) & 3));
+    uint32_t qw = rd32(tab + 32 + 4 * (v & 3));
+
+    for (c = 0; c < 3; c++) {
+        int x = y + s9_((iw >> (18 - 9 * c)) & 0x1ffu) +
+                s9_((qw >> (18 - 9 * c)) & 0x1ffu);
+        px[c] = (uint8_t)(x < 0 ? 0 : x > 255 ? 255 : x);
+    }
+}
+
+/* The table's nearest of its 256 colours to px. */
+static uint32_t near_ncc(const uint8_t *tab, const uint8_t *px)
+{
+    uint32_t v, best = 0, bestd = 0xffffffffu;
+
+    for (v = 0; v < 256; v++) {
+        uint8_t c[3];
+        int dr, dg, db;
+        uint32_t d;
+
+        ncc_rgb(tab, v, c);
+        dr = (int)c[0] - px[0]; dg = (int)c[1] - px[1]; db = (int)c[2] - px[2];
+        d = (uint32_t)(2 * dr * dr + 4 * dg * dg + 3 * db * db);
+        if (d < bestd) {
+            bestd = d;
+            best = v;
+            if (!d)
+                break;
+        }
+    }
+    return best;
+}
 
 void tex_level_dims(const tex_info_t *t, uint32_t level, uint32_t *w,
                     uint32_t *h)
@@ -420,7 +463,8 @@ int tex_parse(const uint8_t *obj, size_t n, tex_info_t *t)
     t->lod_small = rd32(obj + 0x20);
     t->aspect = rd32(obj + 0x24);
     t->bpp = fmt_bpp(t->fmt);
-    if (!t->bpp || t->lod_large > 8 || t->lod_small > 8 ||
+    /* YIQ needs an NCC table, which an R2 texture has nowhere to keep. */
+    if (!t->bpp || fmt_yiq(t->fmt) || t->lod_large > 8 || t->lod_small > 8 ||
         t->lod_small < t->lod_large || t->aspect > 6)
         return 0;
     t->levels = t->lod_small - t->lod_large + 1;
@@ -433,6 +477,36 @@ int tex_parse(const uint8_t *obj, size_t n, tex_info_t *t)
     }
     t->pal_off = 0x28;
     t->texel_off = 0x28 + (fmt_paletted(t->fmt) ? 1024u : 0u);
+    return t->texel_off + t->texel_bytes <= n;
+}
+
+int wms_parse(const uint8_t *f, size_t n, tex_info_t *t)
+{
+    uint32_t l, w, h;
+
+    memset(t, 0, sizeof *t);
+    if (n < 40)
+        return 0;
+    t->w = rd32(f + 0x10);
+    t->h = rd32(f + 0x14);
+    t->lod_small = rd32(f + 0x18);
+    t->lod_large = rd32(f + 0x1c);
+    t->aspect = rd32(f + 0x20);
+    t->fmt = rd32(f + 0x24);
+    t->bpp = fmt_bpp(t->fmt);
+    if (!t->bpp || fmt_paletted(t->fmt) || t->lod_large > 8 ||
+        t->lod_small > 8 || t->lod_small < t->lod_large || t->aspect > 6)
+        return 0;
+    t->levels = t->lod_small - t->lod_large + 1;
+    tex_level_dims(t, 0, &w, &h);
+    if (w != t->w || h != t->h)
+        return 0;
+    for (l = 0; l < t->levels; l++) {
+        tex_level_dims(t, l, &w, &h);
+        t->texel_bytes += (size_t)w * h * t->bpp;
+    }
+    t->pal_off = 40;
+    t->texel_off = 40 + (fmt_yiq(t->fmt) ? 48u : 0u);
     return t->texel_off + t->texel_bytes <= n;
 }
 
@@ -500,6 +574,12 @@ int tex_decode(const tex_info_t *t, const uint8_t *obj, size_t n,
             break;
         case TEX_AP_88:
             pal_rgb(pal, v & 255, px); px[3] = (uint8_t)(v >> 8);
+            break;
+        case TEX_YIQ_422:
+            ncc_rgb(pal, v, px);
+            break;
+        case TEX_AYIQ_8422:
+            ncc_rgb(pal, v & 255, px); px[3] = (uint8_t)(v >> 8);
             break;
         default:
             return 0;
@@ -576,6 +656,16 @@ static uint32_t pack(uint32_t fmt, const uint8_t *pal, const uint8_t *px,
             *c_idx = idx;
         }
         return fmt == TEX_AP_88 ? (uint32_t)px[3] << 8 | idx : idx;
+    case TEX_YIQ_422:
+    case TEX_AYIQ_8422:
+        if (rgb == *c_rgb) {
+            idx = *c_idx;
+        } else {
+            idx = near_ncc(pal, px);
+            *c_rgb = rgb;
+            *c_idx = idx;
+        }
+        return fmt == TEX_AYIQ_8422 ? (uint32_t)px[3] << 8 | idx : idx;
     default:
         return 0;
     }
@@ -2572,4 +2662,95 @@ void rgba_shrink(const uint8_t *src, uint32_t w, uint32_t h, uint8_t *dst,
             for (c = 0; c < 4; c++)
                 dst[4 * ((size_t)y * tw + x) + c] = (uint8_t)((sum[c] + n / 2) / n);
         }
+}
+
+/* ---- WAV ---------------------------------------------------------------- */
+int wav_parse(const uint8_t *w, size_t n, uint32_t *rate, uint32_t *channels,
+              uint32_t *bits, size_t *data_off, size_t *data_n)
+{
+    size_t at;
+    uint32_t tag = 0;
+
+    *rate = *channels = *bits = 0;
+    *data_off = *data_n = 0;
+    if (n < 12 || memcmp(w, "RIFF", 4) || memcmp(w + 8, "WAVE", 4))
+        return 0;
+    for (at = 12; at + 8 <= n; ) {
+        uint32_t len = rd32(w + at + 4);
+
+        if (len > n - at - 8)
+            len = (uint32_t)(n - at - 8);   /* a short last chunk           */
+        if (!memcmp(w + at, "fmt ", 4) && len >= 16) {
+            tag = rd16(w + at + 8);
+            *channels = rd16(w + at + 10);
+            *rate = rd32(w + at + 12);
+            *bits = rd16(w + at + 22);
+        } else if (!memcmp(w + at, "data", 4)) {
+            *data_off = at + 8;
+            *data_n = len;
+        }
+        at += 8 + (size_t)len + (len & 1u);
+    }
+    return tag == 1 && *rate && *channels && *data_off;
+}
+
+int16_t *wav_to_mono16(const uint8_t *w, size_t n, uint32_t rate,
+                       uint32_t *frames)
+{
+    uint32_t r, ch, bits, in_frames, out_n, i;
+    size_t off, dn;
+    int16_t *out;
+
+    *frames = 0;
+    if (!wav_parse(w, n, &r, &ch, &bits, &off, &dn) || bits != 16 ||
+        (ch != 1 && ch != 2) || !rate)
+        return NULL;
+    in_frames = (uint32_t)(dn / (2u * ch));
+    out_n = (uint32_t)((uint64_t)in_frames * rate / r);
+    if (!in_frames || !out_n || !(out = (int16_t *)malloc((size_t)out_n * 2)))
+        return NULL;
+    for (i = 0; i < out_n; i++) {
+        uint64_t pos = (uint64_t)i * r * 65536u / rate;
+        uint32_t a = (uint32_t)(pos >> 16), b = a + 1 < in_frames ? a + 1 : a;
+        int32_t fa, fb, fr = (int32_t)(pos & 0xffff);
+        const uint8_t *pa = w + off + (size_t)a * 2u * ch;
+        const uint8_t *pb = w + off + (size_t)b * 2u * ch;
+
+        fa = (int16_t)rd16(pa);
+        fb = (int16_t)rd16(pb);
+        if (ch == 2) {
+            fa = (fa + (int16_t)rd16(pa + 2)) / 2;
+            fb = (fb + (int16_t)rd16(pb + 2)) / 2;
+        }
+        out[i] = (int16_t)(fa + (((fb - fa) * fr) >> 16));
+    }
+    *frames = out_n;
+    return out;
+}
+
+int bnk_wavs(const uint8_t *f, size_t n, uint32_t *off, uint32_t *len, int max)
+{
+    size_t at = 0;
+    int count = 0;
+
+    while (at + 12 <= n && count < max) {
+        const uint8_t *r = memmem_(f + at, n - at, "RIFF", 4);
+        size_t pos, sz;
+
+        if (!r)
+            break;
+        pos = (size_t)(r - f);
+        if (pos + 12 > n || memcmp(r + 8, "WAVE", 4)) {
+            at = pos + 4;
+            continue;
+        }
+        sz = (size_t)rd32(r + 4) + 8;
+        if (sz > n - pos)
+            sz = n - pos;
+        off[count] = (uint32_t)pos;
+        len[count] = (uint32_t)sz;
+        count++;
+        at = pos + sz;
+    }
+    return count;
 }

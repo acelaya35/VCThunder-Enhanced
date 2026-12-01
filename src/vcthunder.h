@@ -734,6 +734,10 @@ int  asset_extract_run(const char *data_dir, const char *mods_dir, int force,
  * as it reads HT.R2. win32_bind.c passes the game's opens, reads and
  * closes through here; any thread. */
 void tex_mods_install(void);
+/* arctic_mods.c: [mods] textures for Arctic, through arctic_fs.c's routing:
+ * a read of an edited .wms becomes a read of its converted copy. */
+void arctic_mods_install(void);
+void arctic_mods_redirect(char *path, size_t cap);
 /* glide_bind.c: an HD picture for the texture whose largest level has key
  * (asset_codec.c's tex_hd_key). */
 int  glide_set_hd_texture(uint64_t key, const uint8_t *rgba, int w, int h);

@@ -40,17 +40,28 @@ typedef struct {
  * Offroad Thunder's GD3.R2, whose sounds are S objects with their rates in
  * its D objects' sample records. */
 typedef struct {
-    const char *id, *name, *r2;
+    const char *id, *name, *r2;         /* r2: the archive, or for Arctic's
+                                         * loose files one that says it is
+                                         * imported                         */
     void      (*place)(const char *name, asset_place_t *out);
-    int         csh;
+    int         csh, loose;
 } xt_title_t;
 
+static void place_none(const char *name, asset_place_t *out)
+{
+    (void)name;
+    out->category = "other";
+    out->group = "Unsorted";
+}
+
 static const xt_title_t k_titles[] = {
-    { "hydro",   "Hydro Thunder",   "HT.R2",  asset_place_r2,      1 },
-    { "offroad", "Offroad Thunder", "GD3.R2", asset_place_offroad, 0 },
+    { "hydro",   "Hydro Thunder",   "HT.R2",    asset_place_r2,      1, 0 },
+    { "offroad", "Offroad Thunder", "GD3.R2",   asset_place_offroad, 0, 0 },
+    { "arctic",  "Arctic Thunder",  "snow.exe", place_none,          0, 1 },
 };
 
 #define XT_SAMPLES 4096
+#define ARCTIC_SND_RATE 15625u
 
 typedef struct {
     const xt_title_t *t;
@@ -474,6 +485,298 @@ static int do_r2(xt_t *x, const char *game_dir)
     return 1;
 }
 
+/* ---- Arctic's loose files ------------------------------------------------ */
+/* Arctic's tracks, by the level number its own track table orders them by
+ * (lvl1.mif .. lvl8.mif, and the 1..8-prefixed props). */
+static const char *const k_arctic_tracks[9] = {
+    NULL, "Blizzard in DC", "Swiss Alps", "Logging Camp",
+    "Chernobyl Meltdown", "Lost Himalayan City", "Abandoned Olympic Park",
+    "Alaskan Pipeline", "Haunted Forest",
+};
+
+typedef struct {
+    char     name[64];                  /* lower case, with .wms            */
+    unsigned levels;                    /* bit n: a level n file names it;
+                                         * bit 0: some other file does      */
+} at_ref_t;
+
+static void lower_(char *s)
+{
+    for (; *s; s++)
+        if (*s >= 'A' && *s <= 'Z')
+            *s = (char)(*s + 32);
+}
+
+/* Which level's files name each texture: every "x.wms" in the .mif and
+ * .txt files, keyed by the file's level (its leading digit, or lvlN). */
+static at_ref_t *arctic_refs(const char *game_dir, unsigned *count)
+{
+    static const char *const kinds[] = { "*.mif", "*.txt" };
+    at_ref_t *r = NULL;
+    unsigned n = 0, cap = 0, k;
+
+    for (k = 0; k < 2; k++) {
+        char pat[MAX_PATH];
+        WIN32_FIND_DATAA fd;
+        HANDLE h;
+
+        if (!pathf(pat, sizeof pat, "%s\\%s", game_dir, kinds[k]) ||
+            (h = FindFirstFileA(pat, &fd)) == INVALID_HANDLE_VALUE)
+            continue;
+        do {
+            char path[MAX_PATH], fname[MAX_PATH];
+            uint8_t *f;
+            size_t fn = 0, i;
+            unsigned lvl = 0;
+
+            pathf(fname, sizeof fname, "%s", fd.cFileName);
+            lower_(fname);
+            if (fname[0] >= '1' && fname[0] <= '8')
+                lvl = (unsigned)(fname[0] - '0');
+            else if (!strncmp(fname, "lvl", 3) && fname[3] >= '1' && fname[3] <= '8')
+                lvl = (unsigned)(fname[3] - '0');
+            if (!pathf(path, sizeof path, "%s\\%s", game_dir, fd.cFileName) ||
+                !(f = read_file(path, &fn)))
+                continue;
+            for (i = 4; i < fn; i++) {
+                size_t b = i - 4, e2;
+                char nm[64];
+                unsigned j;
+
+                if ((f[i - 4] | 0x20) != '.' || (f[i - 3] | 0x20) != 'w' ||
+                    (f[i - 2] | 0x20) != 'm' || (f[i - 1] | 0x20) != 's')
+                    continue;
+                while (b > 0 && ((f[b - 1] >= 'a' && f[b - 1] <= 'z') ||
+                                 (f[b - 1] >= 'A' && f[b - 1] <= 'Z') ||
+                                 (f[b - 1] >= '0' && f[b - 1] <= '9') ||
+                                 f[b - 1] == '_' || f[b - 1] == '-'))
+                    b--;
+                e2 = i;
+                if (e2 - b < 5 || e2 - b >= sizeof nm)
+                    continue;
+                memcpy(nm, f + b, e2 - b);
+                nm[e2 - b] = '\0';
+                lower_(nm);
+                for (j = 0; j < n; j++)
+                    if (!strcmp(r[j].name, nm))
+                        break;
+                if (j == n) {
+                    if (n == cap) {
+                        at_ref_t *g;
+                        cap = cap ? cap * 2 : 512;
+                        g = (at_ref_t *)realloc(r, cap * sizeof *g);
+                        if (!g)
+                            break;
+                        r = g;
+                    }
+                    memset(&r[n], 0, sizeof r[n]);
+                    memcpy(r[n].name, nm, strlen(nm) + 1);
+                    n++;
+                }
+                r[j].levels |= 1u << lvl;
+            }
+            free(f);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    *count = n;
+    return r;
+}
+
+/* The level a texture's own name gives: a leading 1..8 (4bld_t0), t<n>h
+ * (each track's high-score art) or lvl<n> (its map). 0 for none. */
+static unsigned arctic_name_level(const char *nm)
+{
+    if (nm[0] >= '1' && nm[0] <= '8')
+        return (unsigned)(nm[0] - '0');
+    if (nm[0] == 't' && nm[1] >= '1' && nm[1] <= '8' && nm[2] == 'h')
+        return (unsigned)(nm[1] - '0');
+    if (!strncmp(nm, "lvl", 3) && nm[3] >= '1' && nm[3] <= '8')
+        return (unsigned)(nm[3] - '0');
+    return 0;
+}
+
+/* A sound bank: a track's music, the attract and start music, or shared. */
+static void arctic_bank_place(const char *stem, asset_place_t *pl)
+{
+    static const struct { const char *stem; int level; } k[] = {
+        { "dctunew", 1 }, { "switunew", 2 }, { "chetunew", 4 },
+        { "himtunew", 5 }, { "olytunew", 6 }, { "alatunew", 7 },
+        { "hautunew", 8 },
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof k / sizeof k[0]; i++)
+        if (!strcmp(stem, k[i].stem)) {
+            pl->category = "tracks";
+            pl->group = k_arctic_tracks[k[i].level];
+            return;
+        }
+    pl->category = "shared";
+    pl->group = "Common";
+    if (!strcmp(stem, "attractw")) {
+        pl->category = "attract";
+        pl->group = "Attract";
+    } else if (!strcmp(stem, "strtunew")) {
+        pl->category = "menus";
+        pl->group = "Menus";
+    } else if (!strcmp(stem, "ttestw")) {
+        pl->category = "other";
+        pl->group = "Test";
+    }
+}
+
+/* A track when one level's files alone name it, or its own name says so;
+ * shared when several do. */
+static void arctic_place(const at_ref_t *r, unsigned n, const char *name,
+                         asset_place_t *pl)
+{
+    char nm[64];
+    unsigned i, l;
+
+    pathf(nm, sizeof nm, "%s", name);
+    lower_(nm);
+    pl->category = "other";
+    pl->group = "Unsorted";
+    if ((l = arctic_name_level(nm)) != 0) {
+        pl->category = "tracks";
+        pl->group = k_arctic_tracks[l];
+        return;
+    }
+    for (i = 0; i < n; i++)
+        if (!strcmp(r[i].name, nm)) {
+            for (l = 1; l <= 8; l++)
+                if (r[i].levels == 1u << l) {
+                    pl->category = "tracks";
+                    pl->group = k_arctic_tracks[l];
+                    return;
+                }
+            pl->category = "shared";
+            pl->group = "Common";
+            return;
+        }
+}
+
+static int do_arctic(xt_t *x, const char *game_dir)
+{
+    char pat[MAX_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    at_ref_t *refs;
+    unsigned nrefs = 0, seen = 0;
+
+    refs = arctic_refs(game_dir, &nrefs);
+    if (!pathf(pat, sizeof pat, "%s\\*.wms", game_dir) ||
+        (h = FindFirstFileA(pat, &fd)) == INVALID_HANDLE_VALUE) {
+        free(refs);
+        return 0;
+    }
+    printf("Reading %s's textures\n", game_dir);
+    do {
+        char path[MAX_PATH], dir[MAX_PATH], rel[MAX_PATH], stem[MAX_PATH], *dot;
+        uint8_t *f, *rgba;
+        size_t fn = 0;
+        tex_info_t t;
+        asset_place_t pl;
+        abuf_t png = { 0 };
+
+        if (!pathf(path, sizeof path, "%s\\%s", game_dir, fd.cFileName) ||
+            !(f = read_file(path, &fn)))
+            continue;
+        pathf(stem, sizeof stem, "%s", fd.cFileName);
+        if ((dot = strrchr(stem, '.')) != NULL)
+            *dot = '\0';
+        if (!wms_parse(f, fn, &t)) {
+            printf("  skipped %s: not a texture this reads\n", fd.cFileName);
+            x->failed++;
+            free(f);
+            continue;
+        }
+        arctic_place(refs, nrefs, fd.cFileName, &pl);
+        place_dir(dir, sizeof dir, &pl, "textures");
+        rgba = (uint8_t *)malloc((size_t)t.w * t.h * 4);
+        if (rgba && tex_decode(&t, f, fn, rgba) && png_write(&png, rgba, t.w, t.h) &&
+            pathf(rel, sizeof rel, "%s\\%s.png", dir, stem))
+            emit(x, K_TEX, fd.cFileName, rel, png.p, png.n);
+        else
+            x->failed++;
+        abuf_free(&png);
+        free(rgba);
+        free(f);
+        if (++seen % 50 == 0) {
+            printf("\r  %u", seen);
+            fflush(stdout);
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    printf("\r  %u textures\n", seen);
+    free(refs);
+    /* The engine loops: 16-bit mono at 15625 Hz. The game opens the .wav
+     * files (arctic_mods.c); their .snd twins hold the same samples and
+     * are read here for them. */
+    if (pathf(pat, sizeof pat, "%s\\*.snd", game_dir) &&
+        (h = FindFirstFileA(pat, &fd)) != INVALID_HANDLE_VALUE) {
+        do {
+            char path[MAX_PATH], stem[MAX_PATH], rel[MAX_PATH], *dot;
+            uint8_t *f;
+            size_t fn = 0, i;
+            abuf_t w = { 0 };
+            int16_t *pcm;
+
+            if (!pathf(path, sizeof path, "%s\\%s", game_dir, fd.cFileName) ||
+                !(f = read_file(path, &fn)))
+                continue;
+            pathf(stem, sizeof stem, "%s", fd.cFileName);
+            if ((dot = strrchr(stem, '.')) != NULL)
+                *dot = '\0';
+            pcm = (int16_t *)malloc(fn + 2);
+            if (pcm) {
+                for (i = 0; i + 1 < fn; i += 2)
+                    pcm[i / 2] = (int16_t)(f[i] | f[i + 1] << 8);
+                wav_write(&w, pcm, (uint32_t)(fn / 2), ARCTIC_SND_RATE);
+                if (!w.oom && pathf(rel, sizeof rel, "shared\\Common\\sounds\\%s.wav",
+                                    stem))
+                    emit(x, K_SND, fd.cFileName, rel, w.p, w.n);
+            }
+            abuf_free(&w);
+            free(pcm);
+            free(f);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    /* The sound banks: whole WAVs back to back after a playlist header,
+     * each written as it is, as <bank>_<index>.wav. */
+    if (pathf(pat, sizeof pat, "%s\\*.bnk", game_dir) &&
+        (h = FindFirstFileA(pat, &fd)) != INVALID_HANDLE_VALUE) {
+        static uint32_t off[512], len[512];
+        do {
+            char path[MAX_PATH], stem[MAX_PATH], rel[MAX_PATH], key[MAX_PATH], *dot;
+            uint8_t *f;
+            size_t fn = 0;
+            int n, k;
+            asset_place_t pl;
+
+            if (!pathf(path, sizeof path, "%s\\%s", game_dir, fd.cFileName) ||
+                !(f = read_file(path, &fn)))
+                continue;
+            pathf(stem, sizeof stem, "%s", fd.cFileName);
+            if ((dot = strrchr(stem, '.')) != NULL)
+                *dot = '\0';
+            lower_(stem);
+            arctic_bank_place(stem, &pl);
+            n = bnk_wavs(f, fn, off, len, 512);
+            for (k = 0; k < n; k++)
+                if (pathf(rel, sizeof rel, "%s\\%s\\sounds\\%s_%03d.wav",
+                          pl.category, pl.group, stem, k) &&
+                    pathf(key, sizeof key, "%s#%d", fd.cFileName, k))
+                    emit(x, K_SND, key, rel, f + off[k], len[k]);
+            free(f);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    return 1;
+}
+
 static void do_csh(xt_t *x, const char *game_dir)
 {
     char pattern[MAX_PATH];
@@ -563,7 +866,7 @@ static int extract_title(const xt_title_t *t, const char *data_dir,
     abuf_printf(&x.man, MANIFEST_TAG ", %s. kind, key, size, time, file.\n"
                         "# The loader skips a file whose size and time are "
                         "still these.\n", t->id);
-    if (!do_r2(&x, game_dir)) {
+    if (!(t->loose ? do_arctic(&x, game_dir) : do_r2(&x, game_dir))) {
         abuf_free(&x.man);
         free(x.old);
         return 1;
@@ -660,15 +963,17 @@ int asset_extract_cli(int argc, char **argv, const char *data_dir,
             pathf(data, sizeof data, "%s", argv[++i]);
         } else if (!strcmp(argv[i], "--out") && i + 1 < argc) {
             pathf(mods, sizeof mods, "%s", argv[++i]);
-        } else if (!_stricmp(argv[i], "hydro") || !_stricmp(argv[i], "offroad")) {
+        } else if (!_stricmp(argv[i], "hydro") || !_stricmp(argv[i], "offroad") ||
+                   !_stricmp(argv[i], "arctic")) {
             only = argv[i];
         } else {
-            printf("usage: VCThunder.exe extract [hydro|offroad] [--force] "
+            printf("usage: VCThunder.exe extract [hydro|offroad|arctic] [--force] "
                    "[--data DIR] [--out DIR]\n"
                    "  Writes the textures (PNG), models (OBJ) and sounds "
-                   "(WAV) of Hydro Thunder\n  and Offroad Thunder, as "
-                   "imported, into the mods folder, filed by track,\n"
-                   "  boat and truck. One title, or every one imported.\n"
+                   "(WAV) of Hydro Thunder,\n  Offroad Thunder and Arctic "
+                   "Thunder (textures and sounds, so far), as\n  imported, into the "
+                   "mods folder, filed by track, boat and truck. One title,\n"
+                   "  or every one imported.\n"
                    "  --force rewrites files that are already there.\n");
             return 2;
         }

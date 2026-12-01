@@ -1160,6 +1160,7 @@ void arctic_run(void)
     arctic_prepare(s_data, sizeof s_data);
     if (!arctic_fs_init(s_data))
         arctic_exit(1);
+    arctic_mods_install();
 
     if (!map_all() || !load_runtime() ||
         !arctic_ws_arm(s_img[IM_SNOW].mod, s_img[IM_GOBJ].mod,

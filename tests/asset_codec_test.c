@@ -582,6 +582,46 @@ static void test_offroad(void)
           "second: %s %u (cut to 11)", si[1].stem, si[1].rate);
 }
 
+/* An Arctic .wms in YIQ: Y ramps, I adds red, Q adds blue. */
+static void test_wms(void)
+{
+    uint8_t f[40 + 48 + 64 * 64 + 32 * 32];
+    uint8_t rgba[64 * 64 * 4], tx[64 * 64 + 32 * 32];
+    tex_info_t t;
+    int i;
+
+    memset(f, 0, sizeof f);
+    w32(f, 0x8005);
+    w32(f + 0x10, 64); w32(f + 0x14, 64);
+    w32(f + 0x18, 3); w32(f + 0x1c, 2);           /* LODs 2..3: 64, 32  */
+    w32(f + 0x20, 3); w32(f + 0x24, TEX_YIQ_422);
+    for (i = 0; i < 16; i++)
+        f[40 + i] = (uint8_t)(i * 16);
+    for (i = 0; i < 4; i++) {
+        w32(f + 40 + 16 + 4 * i, (uint32_t)(i * 20) << 18);   /* I: red  */
+        w32(f + 40 + 32 + 4 * i, (uint32_t)(i * 20));         /* Q: blue */
+    }
+    for (i = 0; i < 64 * 64 + 32 * 32; i++)
+        f[88 + i] = (uint8_t)rnd();
+    CHECK(wms_parse(f, sizeof f, &t) && t.levels == 2 && t.texel_off == 88,
+          "wms parses (%u levels, texels at %u)", t.levels, (unsigned)t.texel_off);
+    CHECK(tex_decode(&t, f, sizeof f, rgba), "wms decodes");
+    {
+        uint8_t v = f[88];
+        int y = (v >> 4) * 16, r = y + ((v >> 2) & 3) * 20, b = y + (v & 3) * 20;
+        CHECK(rgba[0] == (r > 255 ? 255 : r) && rgba[1] == y &&
+              rgba[2] == (b > 255 ? 255 : b), "YIQ texel %02x -> %u %u %u", v,
+              rgba[0], rgba[1], rgba[2]);
+    }
+    CHECK(tex_encode(&t, f, sizeof f, rgba, tx) && !memcmp(tx, f + 88, 64 * 64),
+          "unedited YIQ comes back exactly");
+    rgba[0] = 255; rgba[1] = 0; rgba[2] = 0;
+    CHECK(tex_encode(&t, f, sizeof f, rgba, tx), "edited YIQ encodes");
+    CHECK(((tx[0] >> 2) & 3) == 3, "pure red takes the most red I (%02x)", tx[0]);
+    w32(f + 0x24, TEX_P_8);
+    CHECK(!wms_parse(f, sizeof f, &t), "a paletted .wms (none exist) is refused");
+}
+
 static void test_sounds(void)
 {
     uint8_t bank[16 + 8 + 6 + 10];
@@ -607,6 +647,38 @@ static void test_sounds(void)
     CHECK(w.n == 44 + 6 && !memcmp(w.p, "RIFF", 4) && rd32(w.p + 24) == CSH_RATE &&
           rd16(w.p + 44 + 4) == 0x7fff, "wav header and samples");
     abuf_free(&w);
+
+    /* Two WAVs in a bank after a header; one resampled and mixed down. */
+    {
+        abuf_t bk = { 0 }, a = { 0 }, st = { 0 };
+        int16_t s1[4] = { 100, 200, 300, 400 }, s2[8] = { 1, 1, 2, 2, 3, 3, 4, 4 };
+        int16_t *m;
+        uint32_t bo[4], bl[4], fr = 0;
+        uint8_t hdr[64];
+
+        memset(hdr, 0xff, sizeof hdr);
+        memcpy(hdr, "DCS 4.0W TEST", 13);
+        abuf_put(&bk, hdr, sizeof hdr);
+        wav_write(&a, s1, 4, 31250);
+        abuf_put(&bk, a.p, a.n);
+        abuf_put(&bk, a.p, a.n);
+        CHECK(bnk_wavs(bk.p, bk.n, bo, bl, 4) == 2 && bo[0] == 64 &&
+              bo[1] == 64 + a.n && bl[1] == a.n, "two WAVs in a bank");
+        m = wav_to_mono16(a.p, a.n, 15625, &fr);
+        CHECK(m && fr == 2 && m[0] == 100 && m[1] == 300,
+              "halved rate takes every other sample (%u: %d %d)", fr,
+              m ? m[0] : 0, m ? m[1] : 0);
+        free(m);
+        /* A stereo WAV: two channels averaged. */
+        wav_write(&st, s2, 8, 31250);
+        st.p[22] = 2;                   /* mark it stereo: 4 frames of 2   */
+        m = wav_to_mono16(st.p, st.n, 31250, &fr);
+        CHECK(m && fr == 4 && m[0] == 1 && m[3] == 4, "stereo mixed down");
+        free(m);
+        abuf_free(&bk);
+        abuf_free(&a);
+        abuf_free(&st);
+    }
 
     memset(eng, 0, sizeof eng);
     w32(eng + 4, 5);                    /* an odd count rounds down         */
@@ -634,6 +706,7 @@ int main(void)
     test_tex_build();
     test_places();
     test_offroad();
+    test_wms();
     test_sounds();
     printf("asset codec: %d passed, %d failed\n", s_pass, s_fail);
     return s_fail != 0;

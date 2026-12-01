@@ -104,8 +104,8 @@ int tagrec_samples(const uint8_t *p, size_t n, sample_info_t *out, int max);
 
 /* ---- textures ----------------------------------------------------------- */
 enum {
-    TEX_RGB_332 = 0, TEX_A_8 = 2, TEX_I_8 = 3, TEX_AI_44 = 4, TEX_P_8 = 5,
-    TEX_ARGB_8332 = 8, TEX_RGB_565 = 10, TEX_ARGB_1555 = 11,
+    TEX_RGB_332 = 0, TEX_YIQ_422 = 1, TEX_A_8 = 2, TEX_I_8 = 3, TEX_AI_44 = 4, TEX_P_8 = 5,
+    TEX_ARGB_8332 = 8, TEX_AYIQ_8422 = 9, TEX_RGB_565 = 10, TEX_ARGB_1555 = 11,
     TEX_ARGB_4444 = 12, TEX_AI_88 = 13, TEX_AP_88 = 14
 };
 
@@ -148,6 +148,13 @@ uint64_t tex_hd_key(uint32_t fmt, uint32_t w, uint32_t h, const uint8_t *texels,
 /* RGBA8 of w x h, area-averaged into tw x th (no larger). */
 void rgba_shrink(const uint8_t *src, uint32_t w, uint32_t h, uint8_t *dst,
                  uint32_t tw, uint32_t th);
+
+/* Arctic Thunder's .wms: a 40-byte header (u32s: +0x10 width, +0x14
+ * height, +0x18 small LOD, +0x1c large LOD, +0x20 aspect, +0x24 Glide
+ * format), the 48-byte packed NCC table for the YIQ formats, then each
+ * level's texels from the largest. tex_decode and tex_encode take the file
+ * as the object; YIQ texels are matched against the file's own table. */
+int wms_parse(const uint8_t *f, size_t n, tex_info_t *t);
 
 /* ---- PNG ---------------------------------------------------------------- */
 /* RGBA8 in, a PNG out (deflate with fixed codes). */
@@ -200,6 +207,17 @@ int  model_from_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
 void model_built_free(model_built_t *b);
 
 /* ---- sounds ------------------------------------------------------------- */
+/* A WAV's format and samples: 0 unless it is PCM. */
+int wav_parse(const uint8_t *w, size_t n, uint32_t *rate, uint32_t *channels,
+              uint32_t *bits, size_t *data_off, size_t *data_n);
+/* A 16-bit PCM WAV, mono or stereo, as 16-bit mono at rate (linear
+ * resampling); malloc'd, *frames set. NULL when it is not one. */
+int16_t *wav_to_mono16(const uint8_t *w, size_t n, uint32_t rate,
+                       uint32_t *frames);
+/* Arctic's .bnk sound banks: a playlist header, then the sounds as whole
+ * RIFF WAVs, back to back. Each one's offset and length (header to end). */
+int bnk_wavs(const uint8_t *f, size_t n, uint32_t *off, uint32_t *len, int max);
+
 /* The content key a sound is replaced by: FNV-1a 64 of its PCM bytes. */
 uint64_t snd_key(const void *pcm, size_t bytes);
 /* A 16-bit mono WAV. */
