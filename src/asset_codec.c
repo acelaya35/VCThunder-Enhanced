@@ -2754,3 +2754,1262 @@ int bnk_wavs(const uint8_t *f, size_t n, uint32_t *off, uint32_t *len, int max)
     }
     return count;
 }
+
+/* ---- Arctic's .mif models ----------------------------------------------- */
+#define MIF_MODEL   0xccc1u
+#define MIF_HEAD    96u
+#define MIF_VERT    28u
+#define MIF_FACE    24u
+#define MIF_TEXNAME 36u
+
+typedef struct {
+    size_t   at, end;                   /* the chunk, its 8-byte head too   */
+    uint32_t nv, nf, nt;
+    size_t   vtx, word, face, tex, tail;
+} mif_obj_t;
+
+/* The chunk at at: 0 when it runs past the end or is not a chunk. */
+static size_t mif_next(const uint8_t *f, size_t n, size_t at)
+{
+    uint32_t tag, size;
+
+    if (at + 8 > n)
+        return 0;
+    tag = rd32(f + at);
+    size = rd32(f + at + 4);
+    if ((tag & 0xfff0u) != 0xccc0u || size > n - at - 8)
+        return 0;
+    return at + 8 + size;
+}
+
+static int mif_obj(const uint8_t *f, size_t n, size_t at, mif_obj_t *o)
+{
+    uint32_t w;
+    uint64_t need;
+
+    memset(o, 0, sizeof *o);
+    o->at = at;
+    o->end = mif_next(f, n, at);
+    if (!o->end || rd32(f + at) != MIF_MODEL || o->end - at < MIF_HEAD + 4)
+        return 0;
+    w = rd32(f + at + 60);
+    if (w % 7)
+        return 0;
+    o->nv = w / 7 + 1;
+    o->nf = rd32(f + at + 80);
+    o->nt = rd32(f + at + 88);
+    need = (uint64_t)MIF_HEAD + (uint64_t)o->nv * MIF_VERT + 4 +
+           (uint64_t)o->nf * MIF_FACE + (uint64_t)o->nt * MIF_TEXNAME;
+    if (need > o->end - at)
+        return 0;
+    o->vtx = at + MIF_HEAD;
+    o->word = o->vtx + (size_t)o->nv * MIF_VERT;
+    o->face = o->word + 4;
+    o->tex = o->face + (size_t)o->nf * MIF_FACE;
+    o->tail = o->tex + (size_t)o->nt * MIF_TEXNAME;
+    return 1;
+}
+
+static void mif_texname(const uint8_t *f, const mif_obj_t *o, uint32_t k,
+                        char *out, size_t cap)
+{
+    const uint8_t *p = f + o->tex + (size_t)k * MIF_TEXNAME;
+    size_t i;
+
+    for (i = 0; i + 1 < cap && i < 32 && p[i]; i++)
+        out[i] = (char)p[i];
+    out[i] = '\0';
+}
+
+/* The model's name as an OBJ object name: printable, no spaces. */
+static void mif_objname(const uint8_t *f, const mif_obj_t *o, char *out)
+{
+    size_t i;
+
+    for (i = 0; i < 16 && f[o->at + 8 + i]; i++) {
+        uint8_t c = f[o->at + 8 + i];
+        out[i] = (char)(c > ' ' && c < 127 ? c : '_');
+    }
+    out[i] = '\0';
+}
+
+/* s and t per unit of u and v: the long side spans 256. */
+static void mif_scale(mif_dims_fn dims, void *ctx, const char *tex,
+                      double *su, double *sv)
+{
+    uint32_t w = 0, h = 0, m;
+
+    if (!dims || !dims(ctx, tex, &w, &h) || !w || !h)
+        w = h = 1;
+    m = w > h ? w : h;
+    *su = 256.0 * w / m;
+    *sv = 256.0 * h / m;
+}
+
+/* "name.wms" -> "name" */
+static void mif_stem(const char *tex, char *out, size_t cap)
+{
+    size_t l = strlen(tex);
+
+    if (l > 4 && (!strcmp(tex + l - 4, ".wms") || !strcmp(tex + l - 4, ".WMS")))
+        l -= 4;
+    if (l >= cap)
+        l = cap - 1;
+    memcpy(out, tex, l);
+    out[l] = '\0';
+}
+
+/* A track's ground: a 0xccc9 chunk (the game's loader is snow.exe's
+ * 0x4da5c8). After the chunk head: 0, 4, the sections, the textures, the
+ * faces, the vertices, two words of list total and grid lengths, the grid's
+ * origin and cell size, its columns and rows, then 256 32-byte texture
+ * names; the sections (100 bytes: a word and the 8 corners of a box, then
+ * a count and a pointer), each section's count + 1 face numbers, 24-byte
+ * faces (two words, three vertex numbers, a texture), 32-byte vertices (x y
+ * z s t ARGB and two words), then grids of face and vertex numbers. */
+#define TER_SECT   108u
+#define TER_FACE   24u
+#define TER_VERT   32u
+#define TER_NAMES  256u
+
+typedef struct {
+    size_t   at, end, d;                /* the chunk; d: past its head      */
+    uint32_t nsect, ntex, nf, nv;
+    size_t   sect, lists, face, vtx;
+} mif_ter_t;
+
+static int mif_ter(const uint8_t *f, size_t n, size_t at, mif_ter_t *t)
+{
+    uint64_t total = 0, end;
+    uint32_t i;
+
+    memset(t, 0, sizeof *t);
+    t->at = at;
+    t->end = mif_next(f, n, at);
+    t->d = at + 8;
+    if (!t->end || rd32(f + at) != 0xccc9u || t->end - t->d < 0x2038 ||
+        rd32(f + t->d) != 0 || rd32(f + t->d + 4) != 4)
+        return 0;
+    t->nsect = rd32(f + t->d + 8);
+    t->ntex = rd32(f + t->d + 12);
+    t->nf = rd32(f + t->d + 16);
+    t->nv = rd32(f + t->d + 20);
+    if (t->ntex > TER_NAMES || t->nsect > 65536)
+        return 0;
+    t->sect = t->d + 0x2038;
+    t->lists = t->sect + (size_t)t->nsect * TER_SECT;
+    if (t->lists > t->end)
+        return 0;
+    for (i = 0; i < t->nsect; i++)
+        total += (uint64_t)rd32(f + t->sect + (size_t)i * TER_SECT + 0x64) + 1;
+    end = t->lists + total * 4;
+    t->face = (size_t)end;
+    end += (uint64_t)t->nf * TER_FACE;
+    t->vtx = (size_t)end;
+    end += (uint64_t)t->nv * TER_VERT;
+    if (end > t->end)
+        return 0;
+    for (i = 0; i < t->nf; i++) {
+        const uint8_t *fc = f + t->face + (size_t)i * TER_FACE;
+        if (rd32(fc + 8) >= t->nv || rd32(fc + 12) >= t->nv ||
+            rd32(fc + 16) >= t->nv)
+            return 0;
+    }
+    return 1;
+}
+
+int mif_models(const uint8_t *f, size_t n)
+{
+    size_t at = 0, next;
+    int count = 0;
+
+    for (; (next = mif_next(f, n, at)) != 0; at = next) {
+        mif_obj_t o;
+        mif_ter_t t;
+        if ((mif_obj(f, n, at, &o) && o.nf) || (mif_ter(f, n, at, &t) && t.nf))
+            count++;
+    }
+    return count;
+}
+
+/* A model's or the ground's tables, for one OBJ writer. */
+typedef struct {
+    const uint8_t *vb, *fb, *names;
+    size_t   vstride, x, st, argb;      /* vertex: stride; x, s, ARGB at    */
+    size_t   fstride, fv, ft;           /* face: stride; vertices, texture  */
+    uint32_t vdiv;                      /* vertex numbers: word offsets (7) */
+    size_t   nstride, nlen;             /* texture names                    */
+    uint32_t nv, nf, nt;
+} mesh_t;
+
+static void mesh_texname(const mesh_t *m, uint32_t k, char *out, size_t cap)
+{
+    const uint8_t *p = m->names + (size_t)k * m->nstride;
+    size_t i;
+
+    for (i = 0; i + 1 < cap && i < m->nlen && p[i]; i++)
+        out[i] = (char)p[i];
+    out[i] = '\0';
+}
+
+typedef struct {
+    abuf_t *obj, *mtl;
+    mif_dims_fn dims;
+    mif_path_fn path;
+    void *ctx;
+    uint32_t base, tbase;
+    char done[512][36];
+    unsigned ndone;
+} obj_out_t;
+
+static int mesh_obj(obj_out_t *w, const mesh_t *m, const char *oname)
+{
+    double (*tsc)[2];
+    uint32_t cur = 0xffffffffu, *cls, *vtx, i;
+
+    /* A texture's size sets what its s and t are in u and v, so a vertex
+     * two textures of different sizes share gets a u and v for each: one
+     * vt per vertex and size. */
+    tsc = (double (*)[2])calloc(m->nt + 1, sizeof *tsc);
+    cls = (uint32_t *)calloc(m->nt + 1, sizeof *cls);
+    vtx = (uint32_t *)calloc((size_t)m->nv * (m->nt + 1), sizeof *vtx);
+    if (!tsc || !cls || !vtx) {
+        free(tsc); free(cls); free(vtx);
+        return 0;
+    }
+    for (i = 0; i <= m->nt; i++) {
+        char tex[40] = "";
+        uint32_t k;
+        if (i < m->nt)
+            mesh_texname(m, i, tex, sizeof tex);
+        mif_scale(w->dims, w->ctx, tex, &tsc[i][0], &tsc[i][1]);
+        for (k = 0; k < i; k++)
+            if (tsc[k][0] == tsc[i][0] && tsc[k][1] == tsc[i][1])
+                break;
+        cls[i] = k;
+    }
+    for (i = 0; i < m->nf; i++) {
+        const uint8_t *fc = m->fb + (size_t)i * m->fstride;
+        uint32_t t = rd32(fc + m->ft), c;
+        for (c = 0; c < 3; c++) {
+            uint32_t v = rd32(fc + m->fv + 4 * c) / m->vdiv;
+            if (v < m->nv)
+                vtx[(size_t)v * (m->nt + 1) + cls[t < m->nt ? t : m->nt]] = 1;
+        }
+    }
+    abuf_printf(w->obj, "o %s\n", oname);
+    for (i = 0; i < m->nv; i++) {
+        const uint8_t *v = m->vb + (size_t)i * m->vstride;
+        uint32_t argb = rd32(v + m->argb);
+        abuf_printf(w->obj, "v %.9g %.9g %.9g %.6g %.6g %.6g\n",
+                    (double)rdf(v + m->x), (double)rdf(v + m->x + 4),
+                    -(double)rdf(v + m->x + 8),
+                    ((argb >> 16) & 255) / 255.0,
+                    ((argb >> 8) & 255) / 255.0, (argb & 255) / 255.0);
+    }
+    for (i = 0; i < m->nv; i++) {
+        const uint8_t *v = m->vb + (size_t)i * m->vstride;
+        uint32_t k;
+        for (k = 0; k <= m->nt; k++) {
+            uint32_t *slot = &vtx[(size_t)i * (m->nt + 1) + k];
+            if (!*slot)
+                continue;
+            *slot = w->tbase++;
+            abuf_printf(w->obj, "vt %.17g %.17g\n",
+                        (double)rdf(v + m->st) / tsc[k][0],
+                        1.0 - (double)rdf(v + m->st + 4) / tsc[k][1]);
+        }
+    }
+    for (i = 0; i < m->nf; i++) {
+        const uint8_t *fc = m->fb + (size_t)i * m->fstride;
+        uint32_t t = rd32(fc + m->ft);
+        uint32_t a = rd32(fc + m->fv) / m->vdiv, b = rd32(fc + m->fv + 4) / m->vdiv,
+                 c = rd32(fc + m->fv + 8) / m->vdiv, sz = cls[t < m->nt ? t : m->nt];
+        uint32_t ta, tb, tc;
+
+        if (a >= m->nv || b >= m->nv || c >= m->nv)
+            continue;
+        ta = vtx[(size_t)a * (m->nt + 1) + sz];
+        tb = vtx[(size_t)b * (m->nt + 1) + sz];
+        tc = vtx[(size_t)c * (m->nt + 1) + sz];
+        if (t != cur) {
+            char tex[40] = "", stem[40];
+            unsigned k;
+
+            cur = t;
+            if (t < m->nt)
+                mesh_texname(m, t, tex, sizeof tex);
+            mif_stem(tex[0] ? tex : "none", stem, sizeof stem);
+            abuf_printf(w->obj, "usemtl %s\n", stem);
+            for (k = 0; k < w->ndone; k++)
+                if (!strcmp(w->done[k], stem))
+                    break;
+            if (k == w->ndone) {
+                const char *p = tex[0] && w->path ? w->path(w->ctx, tex) : NULL;
+                if (w->ndone < 512)
+                    memcpy(w->done[w->ndone++], stem, strlen(stem) + 1);
+                abuf_printf(w->mtl, "\nnewmtl %s\nKd 1 1 1\n", stem);
+                if (p)
+                    abuf_printf(w->mtl, "map_Kd %s\n", p);
+            }
+        }
+        /* z is negated, so the winding turns. */
+        abuf_printf(w->obj, "f %u/%u %u/%u %u/%u\n", a + w->base, ta,
+                    c + w->base, tc, b + w->base, tb);
+    }
+    free(tsc);
+    free(cls);
+    free(vtx);
+    w->base += m->nv;
+    return 1;
+}
+
+int mif_to_obj(const uint8_t *f, size_t n, const char *mtl_name,
+               mif_dims_fn dims, mif_path_fn path, void *ctx,
+               abuf_t *obj, abuf_t *mtl)
+{
+    size_t at = 0, next;
+    uint32_t ordinal = 0;
+    obj_out_t *w = (obj_out_t *)calloc(1, sizeof *w);
+    int any = 0;
+
+    if (!w)
+        return 0;
+    w->obj = obj;
+    w->mtl = mtl;
+    w->dims = dims;
+    w->path = path;
+    w->ctx = ctx;
+    w->base = w->tbase = 1;
+    abuf_printf(obj, "# Arctic Thunder model, exported by VCThunder.\n"
+                     "# Each o NN_NAME is a model of the file; keep the NN_.\n"
+                     "mtllib %s\n", mtl_name);
+    abuf_printf(mtl, "# Arctic Thunder materials, one per texture.\n");
+    for (; (next = mif_next(f, n, at)) != 0; at = next) {
+        mif_obj_t o;
+        mif_ter_t t;
+        mesh_t m;
+        char name[20], oname[32];
+
+        memset(&m, 0, sizeof m);
+        if (rd32(f + at) == MIF_MODEL) {
+            ordinal++;
+            if (!mif_obj(f, n, at, &o) || !o.nf)
+                continue;
+            m.vb = f + o.vtx; m.vstride = MIF_VERT; m.x = 4; m.st = 16; m.argb = 24;
+            m.fb = f + o.face; m.fstride = MIF_FACE; m.fv = 4; m.ft = 16; m.vdiv = 7;
+            m.names = f + o.tex; m.nstride = MIF_TEXNAME; m.nlen = 32;
+            m.nv = o.nv; m.nf = o.nf; m.nt = o.nt;
+            mif_objname(f, &o, name);
+            snprintf(oname, sizeof oname, "%02u_%s", ordinal, name);
+        } else if (mif_ter(f, n, at, &t) && t.nf) {
+            m.vb = f + t.vtx; m.vstride = TER_VERT; m.x = 0; m.st = 12; m.argb = 20;
+            m.fb = f + t.face; m.fstride = TER_FACE; m.fv = 8; m.ft = 20; m.vdiv = 1;
+            m.names = f + t.d + 0x38; m.nstride = 32; m.nlen = 31;
+            m.nv = t.nv; m.nf = t.nf; m.nt = t.ntex;
+            snprintf(oname, sizeof oname, "00_ground");
+        } else {
+            continue;
+        }
+        if (!mesh_obj(w, &m, oname)) {
+            free(w);
+            return 0;
+        }
+        any = 1;
+    }
+    free(w);
+    return any && !obj->oom && !mtl->oom;
+}
+
+/* ---- the OBJ, read back -------------------------------------------------- */
+typedef struct {
+    float   p[3], rgb[3];
+    int     has_rgb;
+} mo_v_t;
+typedef struct { uint32_t v, t, mat; } mo_corner_t;
+typedef struct {
+    char     name[64];
+    unsigned ordinal;
+    size_t   first, count;              /* corners, three per triangle     */
+    size_t   vfirst;                    /* its first v, 1-based             */
+} mo_obj_t;
+typedef struct {
+    mo_v_t      *v;  size_t nv, cv;
+    double     (*t)[2]; size_t nt, ct;
+    mo_corner_t *c;  size_t nc, cc;
+    mo_obj_t    *o;  size_t no, co;
+    char       (*mat)[64]; size_t nmat, cmat;
+} mo_t;
+
+static int mo_grow(void **p, size_t *cap, size_t need, size_t sz)
+{
+    void *g;
+    size_t nc;
+
+    if (need <= *cap)
+        return 1;
+    nc = *cap ? *cap * 2 : 256;
+    while (nc < need)
+        nc *= 2;
+    g = realloc(*p, nc * sz);
+    if (!g)
+        return 0;
+    *p = g;
+    *cap = nc;
+    return 1;
+}
+
+static void mo_free(mo_t *m)
+{
+    free(m->v); free(m->t); free(m->c); free(m->o); free(m->mat);
+    memset(m, 0, sizeof *m);
+}
+
+/* One OBJ index: 1-based, or negative from the end; 0 when bad. */
+static uint32_t mo_index(long i, size_t count)
+{
+    if (i > 0 && (size_t)i <= count)
+        return (uint32_t)i;
+    if (i < 0 && (size_t)-i <= count)
+        return (uint32_t)(count + 1 + (size_t)i);
+    return 0;
+}
+
+static int mo_parse(const char *text, size_t n, mo_t *m, char *why, size_t wsz)
+{
+    size_t at = 0;
+    uint32_t mat = 0xffffffffu;
+    unsigned lineno = 0;
+
+    while (at < n) {
+        char line[1024];
+        size_t l = 0;
+        const char *p;
+
+        while (at < n && text[at] != '\n') {
+            if (l + 1 < sizeof line)
+                line[l++] = text[at];
+            at++;
+        }
+        at++;
+        lineno++;
+        while (l && (line[l - 1] == '\r' || line[l - 1] == ' ' || line[l - 1] == '\t'))
+            l--;
+        line[l] = '\0';
+        p = line;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (p[0] == 'v' && p[1] == ' ') {
+            mo_v_t v;
+            int k = sscanf(p + 2, "%f %f %f %f %f %f", &v.p[0], &v.p[1], &v.p[2],
+                           &v.rgb[0], &v.rgb[1], &v.rgb[2]);
+            if (k < 3) {
+                snprintf(why, wsz, "line %u: a vertex without x y z", lineno);
+                return 0;
+            }
+            v.has_rgb = k == 6;
+            if (!mo_grow((void **)&m->v, &m->cv, m->nv + 1, sizeof *m->v))
+                goto oom;
+            m->v[m->nv++] = v;
+        } else if (p[0] == 'v' && p[1] == 't' && p[2] == ' ') {
+            double uv[2] = { 0, 0 };
+            if (sscanf(p + 3, "%lf %lf", &uv[0], &uv[1]) < 1) {
+                snprintf(why, wsz, "line %u: a texture coordinate without u", lineno);
+                return 0;
+            }
+            if (!mo_grow((void **)&m->t, &m->ct, m->nt + 1, sizeof *m->t))
+                goto oom;
+            m->t[m->nt][0] = uv[0];
+            m->t[m->nt][1] = uv[1];
+            m->nt++;
+        } else if (p[0] == 'o' && p[1] == ' ') {
+            mo_obj_t *o;
+            char *end;
+            unsigned long ord = strtoul(p + 2, &end, 10);
+
+            if (!mo_grow((void **)&m->o, &m->co, m->no + 1, sizeof *m->o))
+                goto oom;
+            o = &m->o[m->no++];
+            memset(o, 0, sizeof *o);
+            snprintf(o->name, sizeof o->name, "%s", p + 2);
+            o->ordinal = (end != p + 2 && *end == '_') ? (unsigned)ord : 0;
+            o->first = m->nc;
+            o->vfirst = m->nv + 1;
+        } else if (!strncmp(p, "usemtl ", 7)) {
+            uint32_t k;
+            for (k = 0; k < m->nmat; k++)
+                if (!strcmp(m->mat[k], p + 7))
+                    break;
+            if (k == m->nmat) {
+                if (!mo_grow((void **)&m->mat, &m->cmat, m->nmat + 1, sizeof *m->mat))
+                    goto oom;
+                snprintf(m->mat[m->nmat++], 64, "%s", p + 7);
+            }
+            mat = k;
+        } else if (p[0] == 'f' && p[1] == ' ') {
+            mo_corner_t poly[64];
+            unsigned np = 0, k;
+            const char *q = p + 2;
+
+            while (*q) {
+                char *end;
+                long vi, ti = 0;
+
+                while (*q == ' ' || *q == '\t')
+                    q++;
+                if (!*q)
+                    break;
+                vi = strtol(q, &end, 10);
+                if (end == q) {
+                    snprintf(why, wsz, "line %u: a face this cannot read", lineno);
+                    return 0;
+                }
+                q = end;
+                if (*q == '/') {
+                    q++;
+                    if (*q != '/')
+                        ti = strtol(q, &end, 10), q = end;
+                    if (*q == '/') {
+                        q++;
+                        strtol(q, &end, 10);
+                        q = end;
+                    }
+                }
+                if (np < 64) {
+                    poly[np].v = mo_index(vi, m->nv);
+                    poly[np].t = ti ? mo_index(ti, m->nt) : 0;
+                    poly[np].mat = mat;
+                    if (!poly[np].v) {
+                        snprintf(why, wsz, "line %u: a vertex index past the "
+                                 "vertices", lineno);
+                        return 0;
+                    }
+                    np++;
+                }
+                while (*q && *q != ' ' && *q != '\t')
+                    q++;
+            }
+            if (!m->no) {
+                snprintf(why, wsz, "line %u: a face before any o line", lineno);
+                return 0;
+            }
+            for (k = 1; k + 1 < np; k++) {
+                if (!mo_grow((void **)&m->c, &m->cc, m->nc + 3, sizeof *m->c))
+                    goto oom;
+                m->c[m->nc++] = poly[0];
+                m->c[m->nc++] = poly[k];
+                m->c[m->nc++] = poly[k + 1];
+                m->o[m->no - 1].count += 3;
+            }
+        }
+    }
+    return 1;
+oom:
+    snprintf(why, wsz, "out of memory");
+    return 0;
+}
+
+/* The file name of a map_Kd path, as a .wms. */
+static void mtl_map_tex(const char *path, char *out, size_t cap)
+{
+    const char *b = path, *s;
+    size_t l;
+
+    for (s = path; *s; s++)
+        if (*s == '/' || *s == '\\')
+            b = s + 1;
+    l = strlen(b);
+    for (s = b + l; s > b; s--)
+        if (s[-1] == '.') {
+            l = (size_t)(s - 1 - b);
+            break;
+        }
+    if (l + 5 > cap)
+        l = cap > 5 ? cap - 5 : 0;
+    memcpy(out, b, l);
+    memcpy(out + l, ".wms", 5);
+}
+
+void mtl_maps(const char *mtl, size_t n,
+              void (*cb)(void *ctx, const char *tex, const char *path),
+              void *ctx)
+{
+    size_t at = 0;
+
+    while (at < n) {
+        char line[1024];
+        size_t l = 0;
+        const char *p;
+
+        while (at < n && mtl[at] != '\n') {
+            if (l + 1 < sizeof line)
+                line[l++] = mtl[at];
+            at++;
+        }
+        at++;
+        while (l && (line[l - 1] == '\r' || line[l - 1] == ' '))
+            l--;
+        line[l] = '\0';
+        for (p = line; *p == ' ' || *p == '\t'; p++)
+            ;
+        if (!strncmp(p, "map_Kd ", 7)) {
+            char tex[64];
+            p += 7;
+            /* options (-s 1 1 1 ...) come before the file name */
+            while (*p == '-') {
+                while (*p && *p != ' ')
+                    p++;
+                while (*p == ' ')
+                    p++;
+                while (*p && (*p == '.' || *p == '-' || (*p >= '0' && *p <= '9'))) {
+                    while (*p && *p != ' ')
+                        p++;
+                    while (*p == ' ')
+                        p++;
+                }
+            }
+            if (*p) {
+                mtl_map_tex(p, tex, sizeof tex);
+                cb(ctx, tex, p);
+            }
+        }
+    }
+}
+
+/* A material's texture: its map_Kd's file, else its own name. */
+static void mtl_tex_for(const char *mtl, size_t n, const char *mat, char *out,
+                        size_t cap)
+{
+    size_t at = 0;
+    int in = 0;
+
+    snprintf(out, cap, "%s.wms", mat);
+    while (at < n) {
+        char line[1024];
+        size_t l = 0;
+        const char *p;
+
+        while (at < n && mtl[at] != '\n') {
+            if (l + 1 < sizeof line)
+                line[l++] = mtl[at];
+            at++;
+        }
+        at++;
+        while (l && (line[l - 1] == '\r' || line[l - 1] == ' '))
+            l--;
+        line[l] = '\0';
+        for (p = line; *p == ' ' || *p == '\t'; p++)
+            ;
+        if (!strncmp(p, "newmtl ", 7))
+            in = !strcmp(p + 7, mat);
+        else if (in && !strncmp(p, "map_Kd ", 7)) {
+            const char *q = strrchr(p, ' ');
+            mtl_map_tex(q ? q + 1 : p + 7, out, cap);
+            return;
+        }
+    }
+}
+
+static int _stricmp_(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) {
+        int x = *a >= 'A' && *a <= 'Z' ? *a + 32 : *a;
+        int y = *b >= 'A' && *b <= 'Z' ? *b + 32 : *b;
+        if (x != y)
+            return x - y;
+    }
+    return (unsigned char)*a - (unsigned char)*b;
+}
+
+typedef struct { uint32_t key[3], idx; int used; } mo_slot_t;
+
+/* A corner's s and t, for a texture of that scale. */
+static void mo_st(const mo_t *m, const mo_corner_t *c, const double sc[2],
+                  float st[2])
+{
+    double u = 0, v = 0;
+
+    if (c->t) {
+        u = m->t[c->t - 1][0];
+        v = m->t[c->t - 1][1];
+    }
+    st[0] = (float)(u * sc[0]);
+    st[1] = (float)((1.0 - v) * sc[1]);
+}
+
+/* qsort has no context: the OBJ whose corners are being ordered. */
+static const mo_t *s_mo_sort_m;
+static size_t s_mo_sort_first;
+
+static int mo_corner_cmp(const void *a, const void *b)
+{
+    const mo_corner_t *x = &s_mo_sort_m->c[s_mo_sort_first + *(const uint32_t *)a];
+    const mo_corner_t *y = &s_mo_sort_m->c[s_mo_sort_first + *(const uint32_t *)b];
+
+    if (x->v != y->v)
+        return x->v < y->v ? -1 : 1;
+    if (x->t != y->t)
+        return x->t < y->t ? -1 : 1;
+    if (x->mat != y->mat)
+        return x->mat < y->mat ? -1 : 1;
+    return 0;
+}
+
+/* One model rebuilt from OBJ object k. */
+static int mif_rebuild(const uint8_t *f, const mif_obj_t *o, const mo_t *m,
+                       const mo_obj_t *src, const char *mtl, size_t mtl_n,
+                       mif_dims_fn dims, void *ctx, abuf_t *out,
+                       char *why, size_t wsz)
+{
+    char (*tex)[40] = NULL;
+    uint32_t ntex = 0, *mat_tex = NULL, nv = 0, i;
+    size_t cap = 1, nf = src->count / 3;
+    mo_slot_t *slot = NULL;
+    uint32_t *vsrc = NULL;              /* out vertex -> its corner         */
+    uint32_t *cidx = NULL, *remap = NULL, *tex_own = NULL;
+    uint8_t *vb = NULL, *fb = NULL, head[MIF_HEAD], *tb = NULL;
+    double (*sc)[2] = NULL;
+    int ok = 0;
+
+    if (!nf) {
+        snprintf(why, wsz, "%s has no faces", src->name);
+        return 0;
+    }
+    while (cap < src->count * 2)
+        cap *= 2;
+    mat_tex = (uint32_t *)calloc(m->nmat + 1, sizeof *mat_tex);
+    tex = (char (*)[40])calloc(m->nmat + 1, sizeof *tex);
+    sc = (double (*)[2])calloc(m->nmat + 1, sizeof *sc);
+    tex_own = (uint32_t *)calloc(m->nmat + 1, sizeof *tex_own);
+    slot = (mo_slot_t *)calloc(cap, sizeof *slot);
+    vsrc = (uint32_t *)malloc(src->count * sizeof *vsrc);
+    cidx = (uint32_t *)malloc(src->count * sizeof *cidx);
+    remap = (uint32_t *)malloc(src->count * sizeof *remap);
+    fb = (uint8_t *)calloc(nf, MIF_FACE);
+    if (!mat_tex || !tex || !sc || !tex_own || !slot || !vsrc || !cidx ||
+        !remap || !fb) {
+        snprintf(why, wsz, "out of memory");
+        goto out;
+    }
+    /* The textures, in the order the faces first use them. */
+    for (i = 0; i <= m->nmat; i++)
+        mat_tex[i] = 0xffffffffu;
+    for (i = 0; i < src->count; i++) {
+        uint32_t mt = m->c[src->first + i].mat, mi = mt < m->nmat ? mt : (uint32_t)m->nmat;
+        char name[64];
+        uint32_t k;
+
+        if (mat_tex[mi] != 0xffffffffu)
+            continue;
+        if (mt < m->nmat)
+            mtl_tex_for(mtl, mtl_n, m->mat[mt], name, sizeof name);
+        else if (o->nt)
+            mif_texname(f, o, 0, name, sizeof name);
+        else
+            snprintf(name, sizeof name, "white.wms");
+        if (strlen(name) >= 32) {
+            snprintf(why, wsz, "texture name %s is longer than 31", name);
+            goto out;
+        }
+        /* An original texture keeps its own spelling. */
+        for (k = 0; k < o->nt; k++) {
+            char own[40];
+            mif_texname(f, o, k, own, sizeof own);
+            if (!_stricmp_(own, name)) {
+                memcpy(name, own, strlen(own) + 1);
+                break;
+            }
+        }
+        {
+            uint32_t own_k = k;
+            for (k = 0; k < ntex; k++)
+                if (!strcmp(tex[k], name))
+                    break;
+            if (k == ntex)
+                tex_own[ntex] = own_k < o->nt ? own_k : 0xffffffffu;
+        }
+        if (k == ntex) {
+            memcpy(tex[ntex], name, strlen(name) + 1);
+            mif_scale(dims, ctx, name, &sc[ntex][0], &sc[ntex][1]);
+            ntex++;
+        }
+        mat_tex[mi] = k;
+    }
+    /* Vertices: one per position, s and t. */
+    for (i = 0; i < src->count; i++) {
+        const mo_corner_t *c = &m->c[src->first + i];
+        uint32_t t = mat_tex[c->mat < m->nmat ? c->mat : (uint32_t)m->nmat];
+        float st[2];
+        uint32_t key[3];
+        size_t h;
+
+        /* To a thousandth of a texel: one vertex two textures share comes
+         * back from each a hair apart. */
+        mo_st(m, c, sc[t], st);
+        key[0] = c->v;
+        key[1] = (uint32_t)(int32_t)lround((double)st[0] * 1024.0);
+        key[2] = (uint32_t)(int32_t)lround((double)st[1] * 1024.0);
+        h = ((size_t)key[0] * 2654435761u ^ (size_t)key[1] * 40503u ^
+             (size_t)key[2] * 97u) & (cap - 1);
+
+        while (slot[h].used && memcmp(slot[h].key, key, sizeof key))
+            h = (h + 1) & (cap - 1);
+        if (!slot[h].used) {
+            slot[h].used = 1;
+            memcpy(slot[h].key, key, sizeof key);
+            slot[h].idx = nv;
+            vsrc[nv++] = (uint32_t)i;
+        }
+        cidx[i] = slot[h].idx;
+    }
+    /* In the OBJ's vertex order, so a model saved unchanged keeps its own. */
+    s_mo_sort_m = m;
+    s_mo_sort_first = src->first;
+    qsort(vsrc, nv, sizeof *vsrc, mo_corner_cmp);
+    for (i = 0; i < nv; i++)
+        remap[cidx[vsrc[i]]] = i;
+    for (i = 0; i < src->count; i++) {
+        const mo_corner_t *c = &m->c[src->first + i];
+        uint32_t t = mat_tex[c->mat < m->nmat ? c->mat : (uint32_t)m->nmat];
+        uint8_t *fc = fb + (size_t)(i / 3) * MIF_FACE;
+        /* back to the game's winding: a c b */
+        static const unsigned at3[3] = { 4, 12, 8 };
+
+        wr32(fc + at3[i % 3], remap[cidx[i]] * 7);
+        wr32(fc + 16, t);
+        wr32(fc + 20, t);
+        if (i / 3 < o->nf)
+            memcpy(fc, f + o->face + (size_t)(i / 3) * MIF_FACE, 4);
+    }
+    vb = (uint8_t *)calloc(nv, MIF_VERT);
+    if (!vb) {
+        snprintf(why, wsz, "out of memory");
+        goto out;
+    }
+    for (i = 0; i < nv; i++) {
+        const mo_corner_t *c = &m->c[src->first + vsrc[i]];
+        const mo_v_t *v = &m->v[c->v - 1];
+        uint32_t t = mat_tex[c->mat < m->nmat ? c->mat : (uint32_t)m->nmat];
+        float st[2];
+        uint8_t *d = vb + (size_t)i * MIF_VERT;
+        float pos[3] = { v->p[0], v->p[1], -v->p[2] };
+        uint32_t argb = 0xff808080u, best = 0, j;
+        double bd = -1;
+
+        mo_st(m, c, sc[t], st);
+        /* The model's own vertex of the same number lends its colour (and
+         * alpha), unless the OBJ has one; past its count, the nearest. */
+        if (c->v >= src->vfirst && c->v - src->vfirst < o->nv) {
+            best = (uint32_t)(c->v - src->vfirst);
+            bd = 0;
+        }
+        for (j = 0; j < o->nv && bd != 0; j++) {
+            const uint8_t *ov = f + o->vtx + (size_t)j * MIF_VERT;
+            double dx = rdf(ov + 4) - pos[0], dy = rdf(ov + 8) - pos[1],
+                   dz = rdf(ov + 12) - pos[2], dd = dx * dx + dy * dy + dz * dz;
+            if (bd < 0 || dd < bd) {
+                bd = dd;
+                best = j;
+            }
+        }
+        if (o->nv)
+            argb = rd32(f + o->vtx + (size_t)best * MIF_VERT + 24);
+        if (v->has_rgb) {
+            uint32_t r = (uint32_t)(v->rgb[0] * 255.0f + 0.5f),
+                     g = (uint32_t)(v->rgb[1] * 255.0f + 0.5f),
+                     b = (uint32_t)(v->rgb[2] * 255.0f + 0.5f);
+            argb = (argb & 0xff000000u) | (r > 255 ? 255 : r) << 16 |
+                   (g > 255 ? 255 : g) << 8 | (b > 255 ? 255 : b);
+        }
+        if (i < o->nv)
+            memcpy(d, f + o->vtx + (size_t)i * MIF_VERT, 4);
+        wrf(d + 4, pos[0]);
+        wrf(d + 8, pos[1]);
+        wrf(d + 12, pos[2]);
+        wrf(d + 16, st[0]);
+        wrf(d + 20, st[1]);
+        wr32(d + 24, argb);
+    }
+    tb = (uint8_t *)calloc(ntex ? ntex : 1, MIF_TEXNAME);
+    if (!tb) {
+        snprintf(why, wsz, "out of memory");
+        goto out;
+    }
+    for (i = 0; i < ntex; i++)
+        if (tex_own[i] != 0xffffffffu)  /* as it was, bytes after it too */
+            memcpy(tb + (size_t)i * MIF_TEXNAME,
+                   f + o->tex + (size_t)tex_own[i] * MIF_TEXNAME, MIF_TEXNAME);
+        else
+            memcpy(tb + (size_t)i * MIF_TEXNAME, tex[i], strlen(tex[i]));
+    memcpy(head, f + o->at, MIF_HEAD);
+    wr32(head + 60, (nv - 1) * 7);
+    wr32(head + 80, (uint32_t)nf);
+    wr32(head + 88, ntex);
+    {
+        size_t tail_n = o->end - o->tail;
+        size_t total = MIF_HEAD + (size_t)nv * MIF_VERT + 4 + nf * MIF_FACE +
+                       (size_t)ntex * MIF_TEXNAME + tail_n;
+        uint8_t tail[16 + 4];
+
+        wr32(head + 4, (uint32_t)(total - 8));
+        abuf_put(out, head, MIF_HEAD);
+        abuf_put(out, vb, (size_t)nv * MIF_VERT);
+        abuf_put(out, f + o->word, 4);
+        abuf_put(out, fb, nf * MIF_FACE);
+        abuf_put(out, tb, (size_t)ntex * MIF_TEXNAME);
+        int inside = 1;
+
+        /* Where every vertex is where it was, nothing has moved. */
+        if (nv == o->nv) {
+            int same = 1;
+            for (i = 0; i < nv && same; i++)
+                same = !memcmp(vb + (size_t)i * MIF_VERT + 4,
+                               f + o->vtx + (size_t)i * MIF_VERT + 4, 12);
+            if (same && tail_n == 20)
+                inside = 2;
+        }
+        if (inside == 1 && tail_n == 20 && rd32(f + o->tail) == 1) {
+            float r = rdf(f + o->tail + 16);
+            unsigned k;
+            for (i = 0; i < nv && inside; i++) {
+                float d2 = 0;
+                for (k = 0; k < 3; k++) {
+                    float x = rdf(vb + (size_t)i * MIF_VERT + 4 + 4 * k) -
+                              rdf(f + o->tail + 4 + 4 * k);
+                    d2 += x * x;
+                }
+                inside = d2 <= r * r * 1.0001f;
+            }
+        }
+        /* One bounding sphere: made again when the shape leaves it. */
+        if (tail_n == 20 && rd32(f + o->tail) == 1 && !inside) {
+            float lo[3], hi[3], cen[3], r2 = 0;
+            unsigned k;
+            for (k = 0; k < 3; k++)
+                lo[k] = hi[k] = rdf(vb + 4 + 4 * k);
+            for (i = 0; i < nv; i++)
+                for (k = 0; k < 3; k++) {
+                    float x = rdf(vb + (size_t)i * MIF_VERT + 4 + 4 * k);
+                    if (x < lo[k]) lo[k] = x;
+                    if (x > hi[k]) hi[k] = x;
+                }
+            for (k = 0; k < 3; k++)
+                cen[k] = (lo[k] + hi[k]) * 0.5f;
+            for (i = 0; i < nv; i++) {
+                float d2 = 0;
+                for (k = 0; k < 3; k++) {
+                    float x = rdf(vb + (size_t)i * MIF_VERT + 4 + 4 * k) - cen[k];
+                    d2 += x * x;
+                }
+                if (d2 > r2)
+                    r2 = d2;
+            }
+            wr32(tail, 1);
+            for (k = 0; k < 3; k++)
+                wrf(tail + 4 + 4 * k, cen[k]);
+            wrf(tail + 16, sqrtf(r2));
+            abuf_put(out, tail, 20);
+        } else {
+            abuf_put(out, f + o->tail, tail_n);
+        }
+    }
+    ok = !out->oom;
+out:
+    free(mat_tex); free(tex); free(sc); free(slot); free(vsrc);
+    free(cidx); free(remap); free(tex_own);
+    free(vb); free(fb); free(tb);
+    return ok;
+}
+
+/* The ground from OBJ object 00_ground: its faces and vertices stay the
+ * same in number (the sections' face lists and the grids after the
+ * vertices count them), so it is rebuilt in place: each face's vertices
+ * and texture, each vertex's position, s, t and colour, and the boxes of
+ * the sections whose vertices moved. */
+static int ter_rebuild(const uint8_t *f, const mif_ter_t *t, const mo_t *m,
+                       const mo_obj_t *src, const char *mtl, size_t mtl_n,
+                       mif_dims_fn dims, void *ctx, abuf_t *out,
+                       char *why, size_t wsz)
+{
+    size_t len = t->end - t->at, off = t->d - t->at;
+    uint8_t *g = (uint8_t *)malloc(len), *moved = NULL;
+    uint32_t *mat_tex = NULL, ntex = t->ntex, i;
+    double (*sc)[2] = NULL;
+    int ok = 0;
+
+    if (!g) {
+        snprintf(why, wsz, "out of memory");
+        return 0;
+    }
+    memcpy(g, f + t->at, len);
+    if (src->count != (size_t)t->nf * 3) {
+        snprintf(why, wsz, "the ground has %u faces and the OBJ's 00_ground "
+                 "%u: its faces can be moved, retextured and recoloured, "
+                 "not added or removed", t->nf, (unsigned)(src->count / 3));
+        goto out;
+    }
+    mat_tex = (uint32_t *)calloc(m->nmat + 1, sizeof *mat_tex);
+    sc = (double (*)[2])calloc(TER_NAMES, sizeof *sc);
+    moved = (uint8_t *)calloc(t->nv, 1);
+    if (!mat_tex || !sc || !moved) {
+        snprintf(why, wsz, "out of memory");
+        goto out;
+    }
+    for (i = 0; i <= m->nmat; i++)
+        mat_tex[i] = 0xffffffffu;
+    for (i = 0; i < src->count; i++) {
+        const mo_corner_t *c = &m->c[src->first + i];
+        if (c->v < src->vfirst || c->v - src->vfirst >= t->nv) {
+            snprintf(why, wsz, "00_ground uses a vertex past its own %u: its "
+                     "vertices can be moved, not added or removed", t->nv);
+            goto out;
+        }
+    }
+    /* Each material's texture: a name the ground has, or a new one. */
+    for (i = 0; i < src->count; i++) {
+        uint32_t mt = m->c[src->first + i].mat, mi = mt < m->nmat ? mt : (uint32_t)m->nmat, k;
+        char name[64];
+
+        if (mat_tex[mi] != 0xffffffffu)
+            continue;
+        if (mt >= m->nmat) {
+            mat_tex[mi] = rd32(f + t->face + (size_t)(i / 3) * TER_FACE + 20);
+            continue;
+        }
+        mtl_tex_for(mtl, mtl_n, m->mat[mt], name, sizeof name);
+        for (k = 0; k < ntex; k++) {
+            char own[40];
+            size_t j;
+            for (j = 0; j < 31 && g[off + 0x38 + (size_t)k * 32 + j]; j++)
+                own[j] = (char)g[off + 0x38 + (size_t)k * 32 + j];
+            own[j] = '\0';
+            if (!_stricmp_(own, name))
+                break;
+        }
+        if (k == ntex) {
+            if (ntex == TER_NAMES || strlen(name) > 31) {
+                snprintf(why, wsz, "texture %s: the ground has room for %u "
+                         "names of up to 31 letters", name, TER_NAMES);
+                goto out;
+            }
+            memset(g + off + 0x38 + (size_t)ntex * 32, 0, 32);
+            memcpy(g + off + 0x38 + (size_t)ntex * 32, name, strlen(name));
+            ntex++;
+        }
+        mat_tex[mi] = k;
+    }
+    wr32(g + off + 12, ntex);
+    for (i = 0; i < ntex; i++) {
+        char nm[40];
+        size_t j;
+        for (j = 0; j < 31 && g[off + 0x38 + i * 32 + j]; j++)
+            nm[j] = (char)g[off + 0x38 + i * 32 + j];
+        nm[j] = '\0';
+        mif_scale(dims, ctx, nm, &sc[i][0], &sc[i][1]);
+    }
+    for (i = 0; i < src->count; i++) {
+        const mo_corner_t *c = &m->c[src->first + i];
+        const mo_v_t *v = &m->v[c->v - 1];
+        uint32_t vi = (uint32_t)(c->v - src->vfirst);
+        uint32_t tx = mat_tex[c->mat < m->nmat ? c->mat : (uint32_t)m->nmat];
+        uint8_t *fc = g + (t->face - t->at) + (size_t)(i / 3) * TER_FACE;
+        uint8_t *d = g + (t->vtx - t->at) + (size_t)vi * TER_VERT;
+        static const unsigned at3[3] = { 8, 16, 12 };   /* a c b -> a b c */
+        float pos[3] = { v->p[0], v->p[1], -v->p[2] }, st[2];
+
+        wr32(fc + at3[i % 3], vi);
+        wr32(fc + 20, tx);
+        if (memcmp(d, pos, 12)) {
+            moved[vi] = 1;
+            wrf(d, pos[0]);
+            wrf(d + 4, pos[1]);
+            wrf(d + 8, pos[2]);
+        }
+        mo_st(m, c, sc[tx < TER_NAMES ? tx : 0], st);
+        if (fabsf(st[0] - rdf(d + 12)) > 1e-3f)
+            wrf(d + 12, st[0]);
+        if (fabsf(st[1] - rdf(d + 16)) > 1e-3f)
+            wrf(d + 16, st[1]);
+        if (v->has_rgb) {
+            uint32_t argb = rd32(d + 20);
+            uint32_t r = (uint32_t)(v->rgb[0] * 255.0f + 0.5f),
+                     gg = (uint32_t)(v->rgb[1] * 255.0f + 0.5f),
+                     b = (uint32_t)(v->rgb[2] * 255.0f + 0.5f);
+            wr32(d + 20, (argb & 0xff000000u) | (r > 255 ? 255 : r) << 16 |
+                         (gg > 255 ? 255 : gg) << 8 | (b > 255 ? 255 : b));
+        }
+    }
+    /* A section whose vertices moved: its box made again around them. */
+    {
+        size_t lp = t->lists - t->at;
+        for (i = 0; i < t->nsect; i++) {
+            uint8_t *sec = g + (t->sect - t->at) + (size_t)i * TER_SECT;
+            uint32_t cnt = rd32(sec + 0x64) + 1, j, k, any = 0;
+            float lo[3] = { 0, 0, 0 }, hi[3] = { 0, 0, 0 };
+            int first = 1;
+
+            for (j = 0; j < cnt; j++) {
+                uint32_t fi = rd32(g + lp + 4 * (size_t)j);
+                const uint8_t *fc;
+                if (fi >= t->nf)
+                    continue;
+                fc = g + (t->face - t->at) + (size_t)fi * TER_FACE;
+                for (k = 0; k < 3; k++)
+                    any |= moved[rd32(fc + 8 + 4 * k)];
+            }
+            if (any)
+                for (j = 0; j < cnt; j++) {
+                    uint32_t fi = rd32(g + lp + 4 * (size_t)j), c;
+                    const uint8_t *fc;
+                    if (fi >= t->nf)
+                        continue;
+                    fc = g + (t->face - t->at) + (size_t)fi * TER_FACE;
+                    for (k = 0; k < 3; k++) {
+                        const uint8_t *v = g + (t->vtx - t->at) +
+                                           (size_t)rd32(fc + 8 + 4 * k) * TER_VERT;
+                        for (c = 0; c < 3; c++) {
+                            float x = rdf(v + 4 * c);
+                            if (first || x < lo[c]) lo[c] = x;
+                            if (first || x > hi[c]) hi[c] = x;
+                        }
+                        first = 0;
+                    }
+                }
+            if (any && !first)
+                for (k = 0; k < 8; k++) {
+                    wrf(sec + 4 + 12 * k, k & 4 ? hi[0] : lo[0]);
+                    wrf(sec + 8 + 12 * k, k & 2 ? hi[1] : lo[1]);
+                    wrf(sec + 12 + 12 * k, k & 1 ? hi[2] : lo[2]);
+                }
+            lp += 4 * (size_t)cnt;
+        }
+    }
+    abuf_put(out, g, len);
+    ok = !out->oom;
+out:
+    free(g);
+    free(mat_tex);
+    free(sc);
+    free(moved);
+    return ok;
+}
+
+int mif_from_obj(const uint8_t *f, size_t n, const char *obj, size_t obj_n,
+                 const char *mtl, size_t mtl_n, mif_dims_fn dims, void *ctx,
+                 abuf_t *out, char *why, size_t why_sz)
+{
+    mo_t m;
+    size_t at = 0, next, k;
+    unsigned ordinal = 0, used = 0;
+    int ok = 0;
+
+    memset(&m, 0, sizeof m);
+    why[0] = '\0';
+    if (!mo_parse(obj, obj_n, &m, why, why_sz))
+        goto out;
+    for (; (next = mif_next(f, n, at)) != 0; at = next) {
+        mif_obj_t o;
+        const mo_obj_t *src = NULL;
+
+        if (rd32(f + at) == MIF_MODEL) {
+            ordinal++;
+            for (k = 0; k < m.no; k++)
+                if (m.o[k].ordinal == ordinal)
+                    src = &m.o[k];
+        } else if (rd32(f + at) == 0xccc9u) {
+            mif_ter_t t;
+            for (k = 0; k < m.no; k++)
+                if (m.o[k].ordinal == 0 && !strncmp(m.o[k].name, "00_ground", 9))
+                    src = &m.o[k];
+            if (src && mif_ter(f, n, at, &t)) {
+                if (!ter_rebuild(f, &t, &m, src, mtl, mtl_n, dims, ctx, out,
+                                 why, why_sz))
+                    goto out;
+                used++;
+                continue;
+            }
+            src = NULL;
+        }
+        if (src && mif_obj(f, n, at, &o)) {
+            if (!mif_rebuild(f, &o, &m, src, mtl, mtl_n, dims, ctx, out, why,
+                             why_sz))
+                goto out;
+            used++;
+        } else {
+            abuf_put(out, f + at, next - at);
+        }
+    }
+    if (at != n)
+        abuf_put(out, f + at, n - at);
+    if (!used) {
+        snprintf(why, why_sz, "no o NN_ line names one of its models");
+        goto out;
+    }
+    ok = !out->oom;
+out:
+    mo_free(&m);
+    return ok;
+}
+
+void wms_new_dims(uint32_t pw, uint32_t ph, uint32_t *w, uint32_t *h)
+{
+    uint32_t a = 1, b = 1;
+
+    while (a * 2 <= pw && a < 256)
+        a *= 2;
+    while (b * 2 <= ph && b < 256)
+        b *= 2;
+    while (a > b * 8)
+        b *= 2;
+    while (b > a * 8)
+        a *= 2;
+    *w = a;
+    *h = b;
+}
+
+int wms_blank(uint32_t w, uint32_t h, abuf_t *out)
+{
+    uint8_t head[40];
+    tex_info_t t;
+    uint32_t m = w > h ? w : h, lw = 0, l, aspect;
+    size_t bytes = 0;
+
+    if (!w || !h || w > 256 || h > 256 || (w & (w - 1)) || (h & (h - 1)) ||
+        w > h * 8 || h > w * 8)
+        return 0;
+    while ((256u >> lw) > m)
+        lw++;
+    for (aspect = 3, l = w; l > h; l /= 2)
+        aspect--;
+    for (l = h; l > w; l /= 2)
+        aspect++;
+    memset(&t, 0, sizeof t);
+    t.lod_large = lw;
+    t.lod_small = lw + 3 > 8 ? 8 : lw + 3;
+    t.aspect = aspect;
+    t.fmt = TEX_ARGB_4444;
+    t.bpp = 2;
+    t.levels = t.lod_small - t.lod_large + 1;
+    for (l = 0; l < t.levels; l++) {
+        uint32_t a, b;
+        tex_level_dims(&t, l, &a, &b);
+        bytes += (size_t)a * b * 2;
+    }
+    memset(head, 0, sizeof head);
+    wr32(head, 0x8005);
+    wr32(head + 8, 2);
+    wr32(head + 0x10, w);
+    wr32(head + 0x14, h);
+    wr32(head + 0x18, t.lod_small);
+    wr32(head + 0x1c, t.lod_large);
+    wr32(head + 0x20, aspect);
+    wr32(head + 0x24, TEX_ARGB_4444);
+    abuf_put(out, head, sizeof head);
+    while (bytes && !out->oom) {
+        static const uint8_t zero[256] = { 0 };
+        size_t k = bytes < sizeof zero ? bytes : sizeof zero;
+        abuf_put(out, zero, k);
+        bytes -= k;
+    }
+    return !out->oom;
+}

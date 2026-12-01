@@ -206,6 +206,41 @@ int  model_from_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
                     model_built_t *out, char *why, size_t whysz);
 void model_built_free(model_built_t *b);
 
+/* ---- Arctic's .mif models ----------------------------------------------- */
+/* A .mif is chunks (tag 0xccc0..0xccc9, size, then size bytes); the models
+ * are 0xccc1 chunks: a 96-byte header (name at 8, (vertices-1)*7 at 60,
+ * faces at 80, textures at 88), 28-byte vertices (flag, x y z, s t in
+ * texels of a 256-wide long side, ARGB), a word, 24-byte faces (flag, three
+ * vertex word offsets, texture twice), 36-byte texture names, and maybe a
+ * sphere count and spheres. A texture's size, for its s and t: 0 when the
+ * name is unknown (it is then taken as square). */
+typedef int (*mif_dims_fn)(void *ctx, const char *tex, uint32_t *w, uint32_t *h);
+/* A texture's path for the MTL, relative to the OBJ. */
+typedef const char *(*mif_path_fn)(void *ctx, const char *tex);
+/* Its models with faces (0: none, so no OBJ). */
+int mif_models(const uint8_t *f, size_t n);
+/* Every model as one OBJ, an "o NN_NAME" each, z negated and v flipped,
+ * with its vertex colours; materials named after their textures. */
+int mif_to_obj(const uint8_t *f, size_t n, const char *mtl_name,
+               mif_dims_fn dims, mif_path_fn path, void *ctx,
+               abuf_t *obj, abuf_t *mtl);
+/* The .mif with each model the OBJ has (by its NN_) rebuilt from it; the
+ * rest as they were. A material's texture is its map_Kd's file name as a
+ * .wms, else the material's name. why: what failed. */
+int mif_from_obj(const uint8_t *f, size_t n, const char *obj, size_t obj_n,
+                 const char *mtl, size_t mtl_n, mif_dims_fn dims, void *ctx,
+                 abuf_t *out, char *why, size_t why_sz);
+/* Each texture the MTL's materials draw from: its .wms name and the
+ * map_Kd path as written. */
+void mtl_maps(const char *mtl, size_t n,
+              void (*cb)(void *ctx, const char *tex, const char *path),
+              void *ctx);
+/* A new texture's size for a w x h picture: powers of two, at most 256,
+ * no more than 8:1. */
+void wms_new_dims(uint32_t pw, uint32_t ph, uint32_t *w, uint32_t *h);
+/* A blank ARGB4444 .wms of that size, with its levels, for tex_encode. */
+int wms_blank(uint32_t w, uint32_t h, abuf_t *out);
+
 /* ---- sounds ------------------------------------------------------------- */
 /* A WAV's format and samples: 0 unless it is PCM. */
 int wav_parse(const uint8_t *w, size_t n, uint32_t *rate, uint32_t *channels,

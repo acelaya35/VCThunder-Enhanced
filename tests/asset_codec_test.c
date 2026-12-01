@@ -697,6 +697,253 @@ static const char *mtl_tex_path_test(void *ctx, const char *name)
     return buf;
 }
 
+/* A .mif: a header chunk, one model (a quad of two triangles on a 128x64
+ * texture, with a bounding sphere), and a chunk that is not a model. */
+static int mif_dims_t(void *ctx, const char *tex, uint32_t *w, uint32_t *h)
+{
+    (void)ctx;
+    if (!strcmp(tex, "quad.wms")) { *w = 128; *h = 64; return 1; }
+    if (!strcmp(tex, "big.wms")) { *w = 256; *h = 256; return 1; }
+    return 0;
+}
+
+static const char *mif_path_t(void *ctx, const char *tex)
+{
+    (void)ctx;
+    return !strcmp(tex, "quad.wms") ? "../tex/quad.png" : NULL;
+}
+
+static void put32(abuf_t *b, uint32_t v)
+{
+    uint8_t p[4] = { (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24) };
+    abuf_put(b, p, 4);
+}
+
+static void putf(abuf_t *b, float f)
+{
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    put32(b, u);
+}
+
+static void map_cb(void *ctx, const char *tex, const char *path)
+{
+    char *out = (char *)ctx;
+    snprintf(out, 128, "%s|%s", tex, path);
+}
+
+static void test_mif(void)
+{
+    abuf_t f = { 0 }, o = { 0 }, m = { 0 }, r = { 0 };
+    static const float vx[4][5] = {
+        { 0, 0, 0, 0, 128 }, { 2, 0, 0, 256, 128 }, { 2, 1, 0, 256, 0 },
+        { 0, 1, 0, 0, 0 },
+    };
+    static const uint32_t tri[2][3] = { { 0, 2, 1 }, { 0, 3, 2 } };
+    uint8_t head[96];
+    char why[160], maps[128] = "";
+    uint32_t i, w, h;
+    size_t at;
+
+    memset(head, 0, sizeof head);
+    put32(&f, 0xccc0); put32(&f, 8); put32(&f, 7); put32(&f, 0);
+    /* the model */
+    at = f.n;
+    memcpy(head, "\xc1\xcc\0\0", 4);
+    memcpy(head + 8, "QUAD", 4);
+    head[60] = 21;                      /* (4 - 1) * 7 */
+    head[80] = 2;
+    head[88] = 1;
+    abuf_put(&f, head, sizeof head);
+    for (i = 0; i < 4; i++) {
+        put32(&f, i ? 0 : 0xffffffffu);
+        putf(&f, vx[i][0]); putf(&f, vx[i][1]); putf(&f, vx[i][2]);
+        putf(&f, vx[i][3]); putf(&f, vx[i][4]);
+        put32(&f, 0xff102030u + i);
+    }
+    put32(&f, 0);
+    for (i = 0; i < 2; i++) {
+        put32(&f, i ? 0x80000000u : 0);
+        put32(&f, tri[i][0] * 7); put32(&f, tri[i][1] * 7); put32(&f, tri[i][2] * 7);
+        put32(&f, 0); put32(&f, 0);
+    }
+    {
+        uint8_t name[36] = "quad.wms";
+        abuf_put(&f, name, sizeof name);
+    }
+    put32(&f, 1); putf(&f, 1); putf(&f, 0.5f); putf(&f, 0); putf(&f, 1.2f);
+    f.p[at + 4] = (uint8_t)(f.n - at - 8);
+    f.p[at + 5] = (uint8_t)((f.n - at - 8) >> 8);
+    put32(&f, 0xccc3); put32(&f, 4); put32(&f, 0x12345678);
+
+    CHECK(mif_models(f.p, f.n) == 1, "one model in the .mif");
+    CHECK(mif_to_obj(f.p, f.n, "q.mtl", mif_dims_t, mif_path_t, NULL, &o, &m),
+          "a .mif to OBJ");
+    abuf_put(&o, "", 1);
+    abuf_put(&m, "", 1);
+    CHECK(strstr((char *)o.p, "o 01_QUAD\n") && strstr((char *)o.p, "usemtl quad\n") &&
+          strstr((char *)o.p, "v 2 1 -0 "), "OBJ names the model and negates z");
+    /* 128x64: s 256 is u 1, t 128 is v 1 - 1 */
+    CHECK(strstr((char *)o.p, "vt 1 0\n") && strstr((char *)o.p, "vt 0 1\n"),
+          "u and v from the texture's size");
+    CHECK(strstr((char *)m.p, "newmtl quad\n") && strstr((char *)m.p, "map_Kd ../tex/quad.png"),
+          "MTL maps the texture");
+    CHECK(mif_from_obj(f.p, f.n, (char *)o.p, o.n - 1, (char *)m.p, m.n - 1,
+                       mif_dims_t, NULL, &r, why, sizeof why) &&
+          r.n == f.n && !memcmp(r.p, f.p, f.n),
+          "an unedited OBJ rebuilds the same .mif (%s)", why);
+    abuf_free(&r);
+
+    /* Moved up by 10, and the second triangle on a new 256x256 texture. */
+    {
+        abuf_t o2 = { 0 };
+        const char *p = (const char *)o.p;
+        float y;
+        const uint8_t *v;
+
+        while (*p) {
+            const char *e = strchr(p, '\n');
+            size_t l = e ? (size_t)(e - p) + 1 : strlen(p);
+            float a, b, c, d, g, k;
+            if (sscanf(p, "v %f %f %f %f %f %f", &a, &b, &c, &d, &g, &k) == 6)
+                abuf_printf(&o2, "v %g %g %g\n", a, b + 10, c);
+            else if (!strncmp(p, "f 1/1 3/3 4/4", 13))
+                abuf_printf(&o2, "usemtl shiny\n%.*s", (int)l, p);
+            else
+                abuf_put(&o2, p, l);
+            p += l;
+        }
+        m.n--;                          /* the test's NUL */
+        abuf_printf(&m, "\nnewmtl shiny\nmap_Kd -s 1 1 1 textures/big.png\n");
+        CHECK(mif_from_obj(f.p, f.n, (char *)o2.p, o2.n, (char *)m.p, m.n,
+                           mif_dims_t, NULL, &r, why, sizeof why),
+              "an edited OBJ rebuilds (%s)", why);
+        v = r.p + at + 96;
+        memcpy(&y, v + 8, 4);
+        CHECK(r.p[at + 88] == 2 && y == 10.0f && rd32(v) == 0xffffffffu &&
+              rd32(v + 24) == 0xff102030u,
+              "two textures; moved; flag and colour kept (%g)", y);
+        /* five vertices now: the shared corner has a t for each size */
+        CHECK(rd32(r.p + at + 60) / 7 + 1 == 5 && rd32(r.p + at + 80) == 2,
+              "vertices %u", rd32(r.p + at + 60) / 7 + 1);
+        CHECK(!memcmp(r.p + at + 96 + 5 * 28 + 4 + 2 * 24 + 36, "big.wms", 8),
+              "the new texture is named after its map");
+        CHECK(!memcmp(r.p + r.n - 12, "\xc3\xcc\0\0", 4), "the other chunk kept");
+        /* moved out of the sphere: a new one */
+        {
+            float cy;
+            size_t sp = at + 96 + 5 * 28 + 4 + 2 * 24 + 2 * 36;
+            memcpy(&cy, r.p + sp + 8, 4);
+            CHECK(rd32(r.p + sp) == 1 && cy == 10.5f, "sphere made again (%g)", cy);
+        }
+        abuf_free(&o2);
+        abuf_free(&r);
+    }
+    mtl_maps("newmtl a\nmap_Kd -bm 0.5 sub/Hello.PNG\n", 38, map_cb, maps);
+    CHECK(!strcmp(maps, "Hello.wms|sub/Hello.PNG"), "map_Kd options skipped (%s)", maps);
+    wms_new_dims(300, 40, &w, &h);
+    CHECK(w == 256 && h == 32, "new texture size %ux%u", w, h);
+    wms_new_dims(1024, 1024, &w, &h);
+    CHECK(w == 256 && h == 256, "new texture size capped %ux%u", w, h);
+    {
+        tex_info_t t;
+        abuf_t b = { 0 };
+        CHECK(wms_blank(128, 64, &b) && wms_parse(b.p, b.n, &t) && t.w == 128 &&
+              t.h == 64 && t.fmt == TEX_ARGB_4444 && t.levels == 4,
+              "a blank .wms parses");
+        abuf_free(&b);
+    }
+    abuf_free(&f);
+    abuf_free(&o);
+    abuf_free(&m);
+}
+
+/* A track's ground: one section, two faces, four vertices. */
+static void test_ground(void)
+{
+    abuf_t f = { 0 }, o = { 0 }, m = { 0 }, r = { 0 }, o2 = { 0 };
+    uint8_t *head = (uint8_t *)calloc(1, 0x2038 + 8);
+    static const float vx[4][5] = {
+        { 0, 0, 0, 0, 0 }, { 20, 0, 0, 256, 0 }, { 20, 0, 20, 256, 256 },
+        { 0, 0, 20, 0, 256 },
+    };
+    static const uint32_t tri[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+    uint32_t i;
+    char why[200] = "";
+    size_t d;
+    const char *p;
+
+    if (!head)
+        return;
+    head[0] = 0xc9; head[1] = 0xcc;
+    head[12] = 4; head[16] = 1; head[20] = 1; head[24] = 2; head[28] = 4;
+    memcpy(head + 8 + 0x38, "g.wms", 5);
+    put32(&f, 0xccc0); put32(&f, 0);
+    d = f.n + 8;
+    abuf_put(&f, head, 0x2038 + 8);
+    put32(&f, 0);                       /* the section: a word, a box */
+    for (i = 0; i < 24; i++)
+        putf(&f, (float)i);
+    put32(&f, 1); put32(&f, 0);         /* count 1: two face numbers */
+    put32(&f, 0); put32(&f, 1);
+    for (i = 0; i < 2; i++) {
+        put32(&f, 0); put32(&f, 0);
+        put32(&f, tri[i][0]); put32(&f, tri[i][1]); put32(&f, tri[i][2]);
+        put32(&f, 0);
+    }
+    for (i = 0; i < 4; i++) {
+        putf(&f, vx[i][0]); putf(&f, vx[i][1]); putf(&f, vx[i][2]);
+        putf(&f, vx[i][3]); putf(&f, vx[i][4]);
+        put32(&f, 0xff808080u); put32(&f, 0); put32(&f, 0);
+    }
+    put32(&f, 7); put32(&f, 7);         /* the grids, as far as this goes */
+    wr32(f.p + d - 4, (uint32_t)(f.n - d));
+    free(head);
+
+    CHECK(mif_models(f.p, f.n) == 1, "the ground counts as a model");
+    CHECK(mif_to_obj(f.p, f.n, "g.mtl", NULL, NULL, NULL, &o, &m), "ground to OBJ");
+    abuf_put(&o, "", 1);
+    CHECK(strstr((char *)o.p, "o 00_ground\n") != NULL, "named 00_ground");
+    CHECK(mif_from_obj(f.p, f.n, (char *)o.p, o.n - 1, (char *)m.p, m.n,
+                       NULL, NULL, &r, why, sizeof why) &&
+          r.n == f.n && !memcmp(r.p, f.p, f.n), "unedited ground the same (%s)", why);
+    abuf_free(&r);
+    /* vertex 3 up by 5, and the second face on a new texture */
+    for (p = (const char *)o.p; *p; ) {
+        const char *e = strchr(p, '\n');
+        size_t l = e ? (size_t)(e - p) + 1 : strlen(p);
+        if (!strncmp(p, "v 0 0 -20 ", 10))
+            abuf_printf(&o2, "v 0 5 -20 1 0 0\n");
+        else if (!strncmp(p, "f 1/1 4/", 8))
+            abuf_printf(&o2, "usemtl new\n%.*s", (int)l, p);
+        else
+            abuf_put(&o2, p, l);
+        p += l;
+    }
+    abuf_printf(&m, "\nnewmtl new\nmap_Kd snow.png\n");
+    CHECK(mif_from_obj(f.p, f.n, (char *)o2.p, o2.n, (char *)m.p, m.n,
+                       NULL, NULL, &r, why, sizeof why) && r.n == f.n,
+          "edited ground rebuilds (%s)", why);
+    if (r.n == f.n) {
+        size_t sect = d + 0x2038, face = sect + 108 + 8, vtx = face + 48;
+        float y, hy;
+        memcpy(&y, r.p + vtx + 3 * 32 + 4, 4);
+        memcpy(&hy, r.p + sect + 4 + 12 * 2 + 4, 4);   /* corner 2: hi y */
+        CHECK(rd32(r.p + d + 12) == 2 && !memcmp(r.p + d + 0x38 + 32, "snow.wms", 9),
+              "a second texture name");
+        CHECK(rd32(r.p + face + 24 + 20) == 1 && rd32(r.p + face + 20) == 0,
+              "the second face on it");
+        CHECK(y == 5.0f && rd32(r.p + vtx + 3 * 32 + 20) == 0xffff0000u,
+              "moved and recoloured");
+        CHECK(hy == 5.0f, "the section's box grew (%g)", hy);
+    }
+    abuf_free(&r);
+    abuf_free(&o2);
+    abuf_free(&f);
+    abuf_free(&o);
+    abuf_free(&m);
+}
+
 int main(void)
 {
     test_inflate();
@@ -708,6 +955,8 @@ int main(void)
     test_offroad();
     test_wms();
     test_sounds();
+    test_mif();
+    test_ground();
     printf("asset codec: %d passed, %d failed\n", s_pass, s_fail);
     return s_fail != 0;
 }

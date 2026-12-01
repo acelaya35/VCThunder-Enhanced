@@ -11,6 +11,12 @@
  * game averaged down and the GPU renderer as the full picture, as for the
  * other titles.
  *
+ * A model file (.mif) is exported as one OBJ, with its textures' PNGs as
+ * the MTL's maps; an edited OBJ or MTL rebuilds the models it names
+ * (mif_from_obj). A material whose map_Kd is a PNG no game texture is named
+ * after becomes a new texture of that name, made the first time the game
+ * opens it.
+ *
  * The engine loops are .wav files the game opens by name (englow1.WAV and
  * the rest; the .snd copies beside them are never opened), 16-bit mono at
  * 15625 Hz. An edited NAME.wav, of any rate, mono or stereo 16-bit, is
@@ -27,10 +33,12 @@
 #define ARCTIC_SND_RATE 15625u
 
 typedef struct {
-    char name[64];                      /* .wms or .wav file name, lower    */
-    char png[MAX_PATH];                 /* the edited .png or .wav          */
+    char name[64];                      /* .wms, .wav or .mif name, lower   */
+    char png[MAX_PATH];                 /* the edited .png, .wav or .obj    */
     char done[MAX_PATH];                /* the converted file, once made   */
     int  tried;
+    int  fresh;                         /* a new texture: no game file      */
+    uint32_t w, h;                      /* its size, when fresh             */
 } am_tex_t;
 
 static CRITICAL_SECTION s_cs;
@@ -59,31 +67,45 @@ static void lower(char *s)
             *s = (char)(*s + 32);
 }
 
-static int visit(void *ctx, const char *path, const char *name)
+static am_tex_t *add_entry(const char *name, const char *path)
 {
-    size_t len = strlen(name);
-    const char *ext = ctx ? ".wav" : ".wms";
     am_tex_t *e;
+    unsigned i;
 
-    if (len < 5 || len - 4 + 4 >= sizeof s_tex->name)
-        return 0;
+    if (strlen(name) >= sizeof s_tex->name || strlen(path) >= sizeof s_tex->png)
+        return NULL;
+    for (i = 0; i < s_ntex; i++)
+        if (!_stricmp(s_tex[i].name, name))
+            return &s_tex[i];
     if (s_ntex == s_cap) {
         unsigned nc = s_cap ? s_cap * 2u : 64u;
         am_tex_t *g = (am_tex_t *)realloc(s_tex, nc * sizeof *g);
         if (!g)
-            return 0;
+            return NULL;
         s_tex = g;
         s_cap = nc;
     }
-    e = &s_tex[s_ntex];
+    e = &s_tex[s_ntex++];
     memset(e, 0, sizeof *e);
-    memcpy(e->name, name, len - 4);
-    memcpy(e->name + len - 4, ext, 5);
+    memcpy(e->name, name, strlen(name) + 1);
     lower(e->name);
-    if (!fits(e->png, sizeof e->png, "%s", path))
+    memcpy(e->png, path, strlen(path) + 1);
+    return e;
+}
+
+/* ctx: the game file's extension. An MTL stands for its OBJ. */
+static int visit(void *ctx, const char *path, const char *name)
+{
+    size_t len = strlen(name);
+    char game[64], file[MAX_PATH];
+
+    if (len < 5 || len - 4 + 4 >= sizeof game || !fits(file, sizeof file, "%s", path))
         return 0;
-    s_ntex++;
-    return 1;
+    memcpy(game, name, len - 4);
+    memcpy(game + len - 4, (const char *)ctx, 5);
+    if (!_stricmp(name + len - 4, ".mtl"))
+        memcpy(file + strlen(file) - 4, ".obj", 5);
+    return add_entry(game, file) != NULL;
 }
 
 void arctic_mods_install(void)
@@ -94,21 +116,27 @@ void arctic_mods_install(void)
 
     InitializeCriticalSection(&s_cs);
     s_ready = 1;
-    if ((!g_cfg.mod_textures && !g_cfg.mod_sounds) ||
+    if ((!g_cfg.mod_textures && !g_cfg.mod_sounds && !g_cfg.mod_models) ||
         !fits(rel, sizeof rel, "%s\\arctic", g_cfg.mods_dir) ||
         !GetFullPathNameA(rel, sizeof s_root, s_root, NULL))
         return;
     man = mods_manifest_load(s_root);
     if (g_cfg.mod_textures)
-        mods_walk(s_root, ".png", man, visit, NULL, &unedited);
+        mods_walk(s_root, ".png", man, visit, (void *)".wms", &unedited);
     if (g_cfg.mod_sounds) {
         unsigned u2 = 0;
-        mods_walk(s_root, ".wav", man, visit, (void *)1, &u2);
+        mods_walk(s_root, ".wav", man, visit, (void *)".wav", &u2);
         unedited += u2;
     }
+    if (g_cfg.mod_models) {
+        unsigned u2 = 0, u3 = 0;
+        mods_walk(s_root, ".obj", man, visit, (void *)".mif", &u2);
+        mods_walk(s_root, ".mtl", man, visit, (void *)".mif", &u3);
+        unedited += u2 + u3;
+    }
     mods_manifest_free(man);
-    LOGI("arctic mods: %u edited texture(s) and sound(s) under %s (%u "
-         "unedited)", s_ntex, s_root, unedited);
+    LOGI("arctic mods: %u edited texture(s), sound(s) and model(s) under %s "
+         "(%u unedited)", s_ntex, s_root, unedited);
 }
 
 static uint8_t *read_all(const char *path, size_t *n)
@@ -150,6 +178,39 @@ static int fit(uint8_t **rgba, uint32_t pw, uint32_t ph, uint32_t w, uint32_t h)
     return 1;
 }
 
+/* A picture at another size: each output pixel the average of the input
+ * pixels under it (or the nearest, where it is bigger). */
+static uint8_t *resample(const uint8_t *in, uint32_t iw, uint32_t ih,
+                         uint32_t ow, uint32_t oh)
+{
+    uint8_t *out = (uint8_t *)malloc((size_t)ow * oh * 4);
+    uint32_t x, y;
+
+    if (!out)
+        return NULL;
+    for (y = 0; y < oh; y++) {
+        uint32_t y0 = (uint32_t)((uint64_t)y * ih / oh),
+                 y1 = (uint32_t)((uint64_t)(y + 1) * ih / oh);
+        if (y1 <= y0)
+            y1 = y0 + 1;
+        for (x = 0; x < ow; x++) {
+            uint32_t x0 = (uint32_t)((uint64_t)x * iw / ow),
+                     x1 = (uint32_t)((uint64_t)(x + 1) * iw / ow), xx, yy, c;
+            uint64_t sum[4] = { 0, 0, 0, 0 }, cnt;
+            if (x1 <= x0)
+                x1 = x0 + 1;
+            for (yy = y0; yy < y1; yy++)
+                for (xx = x0; xx < x1; xx++)
+                    for (c = 0; c < 4; c++)
+                        sum[c] += in[((size_t)yy * iw + xx) * 4 + c];
+            cnt = (uint64_t)(x1 - x0) * (y1 - y0);
+            for (c = 0; c < 4; c++)
+                out[((size_t)y * ow + x) * 4 + c] = (uint8_t)((sum[c] + cnt / 2) / cnt);
+        }
+    }
+    return out;
+}
+
 /* The converted file for e, from the game's own at orig. */
 static int convert(am_tex_t *e, const char *orig)
 {
@@ -160,7 +221,15 @@ static int convert(am_tex_t *e, const char *orig)
     char why[96] = "", dir[MAX_PATH];
     int ok = 0;
 
-    if (!(f = read_all(orig, &fn)) || !wms_parse(f, fn, &t)) {
+    if (e->fresh) {
+        abuf_t b = { 0 };
+        if (!wms_blank(e->w, e->h, &b) || !wms_parse(b.p, b.n, &t)) {
+            abuf_free(&b);
+            goto out;
+        }
+        f = b.p;
+        fn = b.n;
+    } else if (!(f = read_all(orig, &fn)) || !wms_parse(f, fn, &t)) {
         LOGW("arctic mods: %s is not a texture this writes; %s unused", orig,
              e->png);
         goto out;
@@ -169,6 +238,23 @@ static int convert(am_tex_t *e, const char *orig)
         !png_read(png, pn, &rgba, &pw, &ph, why, sizeof why)) {
         LOGW("arctic mods: %s: %s", e->png, why[0] ? why : "cannot read it");
         goto out;
+    }
+    /* A new texture's picture, of any size: resampled to its size, or to
+     * 2, 4 or 8 times it for the GPU renderer when it is that big. */
+    if (e->fresh && (pw % t.w || ph % t.h || pw / t.w != ph / t.h)) {
+        uint32_t k2 = 1, nw, nh;
+        uint8_t *r2;
+        while (k2 < 8 && pw >= t.w * k2 * 2 && ph >= t.h * k2 * 2 &&
+               t.w * k2 * 2 <= 2048 && t.h * k2 * 2 <= 2048)
+            k2 *= 2;
+        nw = t.w * k2;
+        nh = t.h * k2;
+        if (!(r2 = resample(rgba, pw, ph, nw, nh)))
+            goto out;
+        free(rgba);
+        rgba = r2;
+        pw = nw;
+        ph = nh;
     }
     for (k = 2; k <= 8; k *= 2)
         if (pw == t.w * k && ph == t.h * k && pw <= 2048 && ph <= 2048)
@@ -365,6 +451,142 @@ out:
     return ok;
 }
 
+/* ---- models -------------------------------------------------------------- */
+typedef struct {
+    char game[MAX_PATH];                /* the folder the game's files are in */
+    char objdir[MAX_PATH];              /* the edited OBJ's                  */
+} am_mif_t;
+
+/* A game texture's size, from its header. */
+static int game_dims(const char *dir, const char *tex, uint32_t *w, uint32_t *h)
+{
+    char path[MAX_PATH];
+    uint8_t head[40];
+    FILE *f;
+    int ok;
+
+    if (!fits(path, sizeof path, "%s\\%s", dir, tex) || !(f = fopen(path, "rb")))
+        return 0;
+    ok = fread(head, 1, sizeof head, f) == sizeof head;
+    fclose(f);
+    if (!ok)
+        return 0;
+    *w = (uint32_t)head[16] | (uint32_t)head[17] << 8;
+    *h = (uint32_t)head[20] | (uint32_t)head[21] << 8;
+    return *w && *h && *w <= 256 && *h <= 256;
+}
+
+static int mif_dims(void *ctx, const char *tex, uint32_t *w, uint32_t *h)
+{
+    const am_mif_t *c = (const am_mif_t *)ctx;
+    unsigned i;
+
+    for (i = 0; i < s_ntex; i++)
+        if (s_tex[i].fresh && !_stricmp(s_tex[i].name, tex)) {
+            *w = s_tex[i].w;
+            *h = s_tex[i].h;
+            return 1;
+        }
+    return game_dims(c->game, tex, w, h);
+}
+
+/* A material's map that no game texture is named after: a new texture. */
+static void mif_new_tex(void *ctx, const char *tex, const char *path)
+{
+    const am_mif_t *c = (const am_mif_t *)ctx;
+    char abs[MAX_PATH], *p;
+    uint32_t w, h, pw, ph;
+    uint8_t *png, *rgba = NULL;
+    size_t pn = 0;
+    char why[96] = "";
+    am_tex_t *e;
+
+    if (game_dims(c->game, tex, &w, &h) || strlen(tex) >= 32)
+        return;
+    if (path[0] == '/' || path[0] == '\\' || (path[0] && path[1] == ':')) {
+        if (!fits(abs, sizeof abs, "%s", path))
+            return;
+    } else if (!fits(abs, sizeof abs, "%s\\%s", c->objdir, path)) {
+        return;
+    }
+    for (p = abs; *p; p++)
+        if (*p == '/')
+            *p = '\\';
+    if (!(png = read_all(abs, &pn)) ||
+        !png_read(png, pn, &rgba, &pw, &ph, why, sizeof why)) {
+        LOGW("arctic mods: new texture %s: %s: %s", tex, abs,
+             why[0] ? why : "cannot read it");
+        free(png);
+        return;
+    }
+    free(png);
+    free(rgba);
+    wms_new_dims(pw, ph, &w, &h);
+    if ((e = add_entry(tex, abs)) != NULL && !e->tried) {
+        e->fresh = 1;
+        e->w = w;
+        e->h = h;
+        LOGI("arctic mods: %s is new: %s, %ux%u", tex, abs, w, h);
+    }
+}
+
+/* The converted .mif for entry k, from the game's own at orig. */
+static int convert_mif(unsigned k, const char *orig)
+{
+    am_mif_t c;
+    uint8_t *f = NULL, *obj = NULL, *mtl = NULL;
+    size_t fn = 0, on = 0, mn = 0;
+    char mtl_path[MAX_PATH], why[160], dir[MAX_PATH], done[MAX_PATH], name[64],
+         png[MAX_PATH], *slash;
+    abuf_t out = { 0 };
+    int ok = 0;
+
+    memcpy(name, s_tex[k].name, sizeof name);
+    memcpy(png, s_tex[k].png, sizeof png);
+    if (!fits(c.game, sizeof c.game, "%s", orig) || !fits(c.objdir, sizeof c.objdir, "%s", png))
+        return 0;
+    if ((slash = strrchr(c.game, '\\')) != NULL)
+        *slash = '\0';
+    if ((slash = strrchr(c.objdir, '\\')) != NULL)
+        *slash = '\0';
+    if (!(f = read_all(orig, &fn)) || !(obj = read_all(png, &on))) {
+        LOGW("arctic mods: cannot read %s or %s", orig, png);
+        goto out;
+    }
+    if (fits(mtl_path, sizeof mtl_path, "%s", png) && strlen(mtl_path) > 4) {
+        memcpy(mtl_path + strlen(mtl_path) - 4, ".mtl", 5);
+        mtl = read_all(mtl_path, &mn);
+    }
+    if (mtl)
+        mtl_maps((const char *)mtl, mn, mif_new_tex, &c);
+    if (!mif_from_obj(f, fn, (const char *)obj, on, mtl ? (const char *)mtl : "",
+                      mn, mif_dims, &c, &out, why, sizeof why)) {
+        LOGW("arctic mods: %s not used: %s", png, why);
+        goto out;
+    }
+    if (!fits(dir, sizeof dir, "%s\\_converted", s_root) ||
+        !fits(done, sizeof done, "%s\\%s", dir, name))
+        goto out;
+    CreateDirectoryA(dir, NULL);
+    {
+        FILE *o = fopen(done, "wb");
+        ok = o && fwrite(out.p, 1, out.n, o) == out.n;
+        if (o)
+            fclose(o);
+    }
+    if (ok) {
+        memcpy(s_tex[k].done, done, sizeof done);
+        LOGI("arctic mods: %s rebuilds %s (%u models)", png, name,
+             (unsigned)mif_models(out.p, out.n));
+    }
+out:
+    abuf_free(&out);
+    free(f);
+    free(obj);
+    free(mtl);
+    return ok;
+}
+
 void arctic_mods_redirect(char *path, size_t cap)
 {
     const char *base;
@@ -406,23 +628,53 @@ void arctic_mods_redirect(char *path, size_t cap)
             return;
         }
     }
-    for (i = 0; i < s_ntex; i++) {
-        am_tex_t *e = &s_tex[i];
+    EnterCriticalSection(&s_cs);
+    /* A texture the game has not got, opened before the model that names
+     * it: the edited models' MTLs say whether it is a new one. */
+    {
+        size_t l = strlen(name);
+        if (l > 4 && !strcmp(name + l - 4, ".wms") &&
+            GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES)
+            for (i = 0; i < s_ntex; i++) {
+                size_t l2 = strlen(s_tex[i].name);
+                am_mif_t c;
+                char mtl_path[MAX_PATH], *slash;
+                uint8_t *mtl;
+                size_t mn = 0;
 
-        if (strcmp(e->name, name))
-            continue;
-        EnterCriticalSection(&s_cs);
-        if (!e->tried) {
-            size_t l = strlen(e->name);
-            e->tried = 1;
-            if (l > 4 && !strcmp(e->name + l - 4, ".wav"))
-                convert_snd(e);
-            else
-                convert(e, path);
-        }
-        LeaveCriticalSection(&s_cs);
-        if (e->done[0] && strlen(e->done) < cap)
-            memcpy(path, e->done, strlen(e->done) + 1);
-        return;
+                if (l2 <= 4 || strcmp(s_tex[i].name + l2 - 4, ".mif") ||
+                    !fits(c.game, sizeof c.game, "%s", path) ||
+                    !fits(c.objdir, sizeof c.objdir, "%s", s_tex[i].png) ||
+                    !fits(mtl_path, sizeof mtl_path, "%s", s_tex[i].png))
+                    continue;
+                if ((slash = strrchr(c.game, '\\')) != NULL)
+                    *slash = '\0';
+                if ((slash = strrchr(c.objdir, '\\')) != NULL)
+                    *slash = '\0';
+                memcpy(mtl_path + strlen(mtl_path) - 4, ".mtl", 5);
+                if ((mtl = read_all(mtl_path, &mn)) != NULL) {
+                    mtl_maps((const char *)mtl, mn, mif_new_tex, &c);
+                    free(mtl);
+                }
+            }
     }
+    for (i = 0; i < s_ntex; i++) {
+        size_t l = strlen(s_tex[i].name);
+
+        if (strcmp(s_tex[i].name, name))
+            continue;
+        if (!s_tex[i].tried) {
+            s_tex[i].tried = 1;
+            if (l > 4 && !strcmp(s_tex[i].name + l - 4, ".wav"))
+                convert_snd(&s_tex[i]);
+            else if (l > 4 && !strcmp(s_tex[i].name + l - 4, ".mif"))
+                convert_mif(i, path);       /* may add entries: s_tex moves */
+            else
+                convert(&s_tex[i], path);
+        }
+        if (s_tex[i].done[0] && strlen(s_tex[i].done) < cap)
+            memcpy(path, s_tex[i].done, strlen(s_tex[i].done) + 1);
+        break;
+    }
+    LeaveCriticalSection(&s_cs);
 }

@@ -657,6 +657,110 @@ static void arctic_place(const at_ref_t *r, unsigned n, const char *name,
         }
 }
 
+/* Each texture's size and folder, for the models' MTLs and u and v. */
+typedef struct {
+    char name[64], stem[64];            /* name: lower case, with .wms      */
+    uint32_t w, h;
+    asset_place_t pl;
+} at_tex_t;
+typedef struct { const at_tex_t *t; size_t n; } at_mdl_t;
+
+static const at_tex_t *at_find(const at_mdl_t *m, const char *tex)
+{
+    size_t i;
+
+    for (i = 0; i < m->n; i++)
+        if (!_stricmp(m->t[i].name, tex))
+            return &m->t[i];
+    return NULL;
+}
+
+static int at_dims(void *ctx, const char *tex, uint32_t *w, uint32_t *h)
+{
+    const at_tex_t *t = at_find((const at_mdl_t *)ctx, tex);
+
+    if (!t)
+        return 0;
+    *w = t->w;
+    *h = t->h;
+    return 1;
+}
+
+static const char *at_path(void *ctx, const char *tex)
+{
+    static char buf[MAX_PATH];
+    const at_tex_t *t = at_find((const at_mdl_t *)ctx, tex);
+
+    /* Every model sits three folders down, as every texture does. */
+    if (!t || !pathf(buf, sizeof buf, "../../../%s/%s/textures/%s.png",
+                     t->pl.category, t->pl.group, t->stem))
+        return NULL;
+    return buf;
+}
+
+/* Where a model file goes: a track's (its level number in its name), a
+ * sled's or rider's (their files: a prefix and L1..L5, for the levels of
+ * detail; named here by that prefix, as the game's own names for them are
+ * not in its files), the menus' or shared. */
+static void arctic_model_place(const char *stem_in, asset_place_t *pl)
+{
+    static const char *const sleds[] = { "ape", "cat", "cis", "hog", "jam", "spy" };
+    static const char *const riders[] = { "ag5", "can", "dir", "mai", "mrf", "pon",
+                                          "qui" };
+    static const char *const shadows[] = { "sape", "satk", "scat", "scis", "shog",
+                                           "sice", "sjam", "sspy", "pshd",
+                                           "plyrshdw" };
+    char nm[64];
+    const char *p;
+    unsigned l;
+    size_t i;
+
+    pathf(nm, sizeof nm, "%s", stem_in);
+    lower_(nm);
+    pl->category = "shared";
+    pl->group = "Common";
+    for (i = 0; i < sizeof sleds / sizeof sleds[0]; i++)
+        if (!strncmp(nm, sleds[i], 3) && nm[3] == 'l' && nm[4] >= '1' && nm[4] <= '9') {
+            pl->category = "sleds";
+            pl->group = sleds[i];
+            return;
+        }
+    for (i = 0; i < sizeof riders / sizeof riders[0]; i++)
+        if (!strncmp(nm, riders[i], 3) &&
+            ((nm[3] == 'l' && nm[4] >= '1' && nm[4] <= '9') || !nm[3])) {
+            pl->category = "riders";
+            pl->group = riders[i];
+            return;
+        }
+    if (!strcmp(nm, "dmai")) {
+        pl->category = "riders";
+        pl->group = "mai";
+        return;
+    }
+    for (i = 0; i < sizeof shadows / sizeof shadows[0]; i++)
+        if (!strcmp(nm, shadows[i])) {
+            pl->category = "sleds";
+            pl->group = "shadows";
+            return;
+        }
+    if (!strncmp(nm, "l_", 2)) {
+        pl->category = "menus";
+        pl->group = "Menus";
+        return;
+    }
+    l = arctic_name_level(nm);
+    /* bg_lvl2, ai_lvl2, pup_lvl2, map_l2 */
+    if (!l && ((p = strstr(nm, "_lvl")) != NULL || (p = strstr(nm, "_l")) != NULL)) {
+        p += p[2] == 'v' ? 4 : 2;
+        if (p[0] >= '1' && p[0] <= '8' && !p[1])
+            l = (unsigned)(p[0] - '0');
+    }
+    if (l) {
+        pl->category = "tracks";
+        pl->group = k_arctic_tracks[l];
+    }
+}
+
 static int do_arctic(xt_t *x, const char *game_dir)
 {
     char pat[MAX_PATH];
@@ -664,6 +768,8 @@ static int do_arctic(xt_t *x, const char *game_dir)
     HANDLE h;
     at_ref_t *refs;
     unsigned nrefs = 0, seen = 0;
+    at_tex_t *td = NULL;
+    size_t ntd = 0, ctd = 0;
 
     refs = arctic_refs(game_dir, &nrefs);
     if (!pathf(pat, sizeof pat, "%s\\*.wms", game_dir) ||
@@ -694,6 +800,23 @@ static int do_arctic(xt_t *x, const char *game_dir)
         }
         arctic_place(refs, nrefs, fd.cFileName, &pl);
         place_dir(dir, sizeof dir, &pl, "textures");
+        if (ntd == ctd) {
+            at_tex_t *g;
+            ctd = ctd ? ctd * 2 : 1024;
+            g = (at_tex_t *)realloc(td, ctd * sizeof *g);
+            if (g)
+                td = g;
+            else
+                ctd = ntd;
+        }
+        if (ntd < ctd && pathf(td[ntd].name, sizeof td[ntd].name, "%s", fd.cFileName) &&
+            pathf(td[ntd].stem, sizeof td[ntd].stem, "%s", stem)) {
+            lower_(td[ntd].name);
+            td[ntd].w = t.w;
+            td[ntd].h = t.h;
+            td[ntd].pl = pl;
+            ntd++;
+        }
         rgba = (uint8_t *)malloc((size_t)t.w * t.h * 4);
         if (rgba && tex_decode(&t, f, fn, rgba) && png_write(&png, rgba, t.w, t.h) &&
             pathf(rel, sizeof rel, "%s\\%s.png", dir, stem))
@@ -711,6 +834,51 @@ static int do_arctic(xt_t *x, const char *game_dir)
     FindClose(h);
     printf("\r  %u textures\n", seen);
     free(refs);
+    /* The models: each .mif as one OBJ beside its MTL. */
+    if (pathf(pat, sizeof pat, "%s\\*.mif", game_dir) &&
+        (h = FindFirstFileA(pat, &fd)) != INVALID_HANDLE_VALUE) {
+        at_mdl_t m = { td, ntd };
+        unsigned files = 0;
+
+        printf("Reading its models\n");
+        do {
+            char path[MAX_PATH], stem[MAX_PATH], rel[MAX_PATH], mtl[MAX_PATH],
+                 *dot;
+            uint8_t *f;
+            size_t fn = 0;
+            asset_place_t pl;
+            abuf_t o = { 0 }, mt = { 0 };
+
+            if (!pathf(path, sizeof path, "%s\\%s", game_dir, fd.cFileName) ||
+                !(f = read_file(path, &fn)))
+                continue;
+            pathf(stem, sizeof stem, "%s", fd.cFileName);
+            if ((dot = strrchr(stem, '.')) != NULL)
+                *dot = '\0';
+            if (mif_models(f, fn) > 0 && pathf(mtl, sizeof mtl, "%s.mtl", stem)) {
+                arctic_model_place(stem, &pl);
+                if (mif_to_obj(f, fn, mtl, at_dims, at_path, &m, &o, &mt) &&
+                    pathf(rel, sizeof rel, "%s\\%s\\models\\%s.obj", pl.category,
+                          pl.group, stem)) {
+                    emit(x, K_MODEL, fd.cFileName, rel, o.p, o.n);
+                    pathf(rel, sizeof rel, "%s\\%s\\models\\%s", pl.category,
+                          pl.group, mtl);
+                    emit(x, K_MODEL, fd.cFileName, rel, mt.p, mt.n);
+                    files++;
+                } else {
+                    printf("  skipped %s: its models could not be written\n",
+                           fd.cFileName);
+                    x->failed++;
+                }
+            }
+            abuf_free(&o);
+            abuf_free(&mt);
+            free(f);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+        printf("  %u model files\n", files);
+    }
+    free(td);
     /* The engine loops: 16-bit mono at 15625 Hz. The game opens the .wav
      * files (arctic_mods.c); their .snd twins hold the same samples and
      * are read here for them. */
@@ -971,7 +1139,7 @@ int asset_extract_cli(int argc, char **argv, const char *data_dir,
                    "[--data DIR] [--out DIR]\n"
                    "  Writes the textures (PNG), models (OBJ) and sounds "
                    "(WAV) of Hydro Thunder,\n  Offroad Thunder and Arctic "
-                   "Thunder (textures and sounds, so far), as\n  imported, into the "
+                   "Thunder (textures, sounds and models, so far), as\n  imported, into the "
                    "mods folder, filed by track, boat and truck. One title,\n"
                    "  or every one imported.\n"
                    "  --force rewrites files that are already there.\n");
