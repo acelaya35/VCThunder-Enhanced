@@ -26,6 +26,9 @@ typedef struct {
     SDL_GPUTexture *texture;
     const vgl_hd_t *hd;                 /* sampled in place of the game's   */
     int hd_shift;                       /* log2 of how much larger          */
+    int cls;                            /* its material class (VGL_MAT_*)   */
+    uint64_t cls_key;                   /* the key it was looked up by      */
+    int cls_told;                       /* F10 has logged it                */
 } tex_cache_t;
 
 typedef struct {
@@ -220,6 +223,54 @@ static uint64_t texture_palette_key(int tmu, const vgl_tmu_t *u)
  * half holding the largest level takes the picture (and every level of its
  * chain from it), the other keeps the game's own, and close up, where the
  * picture matters, the blend is all the first. */
+/* The material class of the chain a unit holds, by the same key, of its
+ * sharpest PRESENT level: the unit holding a split chain's odd half has no
+ * largest level, and the host registers each texture's second level too. */
+static int class_for(const vgl_tmu_t *u, uint64_t *key_out)
+{
+    int L = u->lvl_first;
+    uint64_t n, key;
+
+    *key_out = 0;
+    if (!vgl_class_count() || L < 0 || L > VGL_MAX_LOD || u->lod_off[L] < 0 ||
+        !u->mem)
+        return 0;
+    n = (uint64_t)u->lod_w[L] * u->lod_h[L] * u->bpp;
+    if ((uint64_t)u->base + (uint32_t)u->lod_off[L] + n > u->mem_bytes)
+        return 0;
+    key = vgl_hd_key(u->format, u->lod_w[L], u->lod_h[L],
+                     u->mem + u->base + (uint32_t)u->lod_off[L], (size_t)n);
+    *key_out = key;
+    return vgl_class_find(key);
+}
+
+/* The class of what texture_for() last gave each unit: 0 when that was the
+ * white stand-in, whose early returns leave s_bound_tex at the texture
+ * before. */
+static int s_unit_cls[2];
+
+int texture_class(int tmu)
+{
+    return s_unit_cls[tmu & 1];
+}
+
+/* F10's log: each texture once, with where it was first drawn, so a
+ * surface in a screenshot can be told by name (materials_auto.txt lists the
+ * keys). */
+void texture_class_tell(int tmu, float x, float y, float oow)
+{
+    tex_cache_t *e = s_bound_tex[tmu];
+    static unsigned told;
+
+    if (!e || e->cls_told || !e->cls_key || told >= 4000)
+        return;
+    e->cls_told = 1;
+    told++;
+    vgl_log(0, "class view: key %016llx class %d first drawn at %.0f,%.0f "
+               "(1/w %.5f), unit %d, unit 0 combine %d", (unsigned long long)e->cls_key,
+            e->cls, (double)x, (double)y, (double)oow, tmu, vgl.tmu[0].c_func);
+}
+
 static const vgl_hd_t *hd_for(const vgl_tmu_t *u, int *shift)
 {
     int L = u->large_lod, w, h, k;
@@ -267,13 +318,25 @@ int texture_hd(int tmu, int *large_lod)
     return e->hd_shift;
 }
 
+static SDL_GPUTexture *texture_load(int tmu);
+
 SDL_GPUTexture *texture_for(int tmu)
+{
+    SDL_GPUTexture *t = texture_load(tmu);
+    const tex_cache_t *e = s_bound_tex[tmu];
+
+    s_unit_cls[tmu & 1] = t != s_white && e && e->texture == t ? e->cls : 0;
+    return t;
+}
+
+static SDL_GPUTexture *texture_load(int tmu)
 {
     const vgl_tmu_t *u = &vgl.tmu[tmu];
     tex_cache_t *slot = NULL;
     uint64_t pal_key;
     uint32_t dirty_mips = ~0u;
-    int i, new_identity, hd_shift = 0;
+    int i, new_identity, hd_shift = 0, cls = 0, cls_told = 0;
+    uint64_t cls_key = 0;
     const vgl_hd_t *hd = NULL;
     LARGE_INTEGER begin, end;
 
@@ -332,6 +395,15 @@ SDL_GPUTexture *texture_for(int tmu)
         hd = slot->hd;
         hd_shift = slot->hd_shift;
     }
+    if (new_identity || (dirty_mips & (1u << (u->lvl_first >= 0 ? u->lvl_first
+                                                                : u->large_lod)))) {
+        cls = class_for(u, &cls_key);
+        cls_told = 0;
+    } else {
+        cls = slot->cls;
+        cls_key = slot->cls_key;
+        cls_told = slot->cls_told;
+    }
 
     /* The texture is deliberately 256-wide (or its aspect-ratio counterpart)
      * with absolute Glide LOD numbers as GPU mip indices. Split even/odd chains
@@ -388,6 +460,9 @@ SDL_GPUTexture *texture_for(int tmu)
         goto fail;
     slot->hd = hd;
     slot->hd_shift = hd ? hd_shift : 0;
+    slot->cls = cls;
+    slot->cls_key = cls_key;
+    slot->cls_told = cls_told;
     slot->used = 1; slot->tmu = tmu; slot->base = u->base;
     slot->even_odd = u->even_odd;
     slot->small_lod = u->small_lod; slot->large_lod = u->large_lod;

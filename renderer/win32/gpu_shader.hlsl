@@ -180,7 +180,7 @@ uint nearest_level(float lod, uint mask, uint large_lod, uint small_lod,
     return level;
 }
 
-struct TexResult { uint4 c; uint frac; };
+struct TexResult { uint4 c; uint frac; float2 uv; float mip; };
 
 /* Catmull-Rom from nine bilinear taps (the two middle taps of each axis
  * merged into one, their weights being both positive), so the sampler's own
@@ -297,6 +297,8 @@ TexResult sample_unit_a(uint unit, float2 st, float lod, bool flat, Aniso an)
     }
     r.c = uint4(clamp(c * 255.0 + 0.5, 0.0, 255.0));
     r.frac = frac;
+    r.uv = uv;
+    r.mip = mip;
     return r;
 }
 
@@ -340,6 +342,68 @@ struct MainPSOut
     float4 color : SV_Target0;
     float depth : SV_Depth;
 };
+
+/* [graphics] material_lighting. pd[19]: .x the picture's centre in target
+ * pixels (x in bits 0-13, y in 14-26), bit 27 the light's z toward the
+ * viewer, bits 28-30 unit 0's material class (VGL_MAT_*), bit 31 F10's
+ * class view; .y the focal length in target pixels (asfloat, 0 when
+ * material lighting is off); .zw the light's direction x and y (asfloat). */
+float height_at(float2 uv, float mip)
+{
+    float3 c = tex0.SampleLevel(smp0, uv, mip).rgb;
+    return dot(c, float3(0.299, 0.587, 0.114));
+}
+
+uint3 material_light(uint4 tex, TexResult t0, float2 dxv, float2 dyv,
+                     float2 px, float oow)
+{
+    float2 size0 = float2(max(pd[9].z, 1u), max(pd[9].w, 1u));
+    uint mw, mh, ml;
+    tex0.GetDimensions(uint(t0.mip), mw, mh, ml);
+    float2 e = 1.0 / float2(max(mw, 1u), max(mh, 1u));
+    /* The height's slope across the texture, per uv. */
+    float hx = (height_at(t0.uv + float2(e.x, 0.0), t0.mip) -
+                height_at(t0.uv - float2(e.x, 0.0), t0.mip)) / (2.0 * e.x);
+    float hy = (height_at(t0.uv + float2(0.0, e.y), t0.mip) -
+                height_at(t0.uv - float2(0.0, e.y), t0.mip)) / (2.0 * e.y);
+    float2 duvx = dxv / size0, duvy = dyv / size0;
+    /* The surface, back in the camera's space: the target pixel and w. */
+    float f = asfloat(pd[19].y);
+    float2 c = float2(pd[19].x & 16383u, (pd[19].x >> 14) & 8191u);
+    float w = oow > 0.0 ? 1.0 / oow : 1.0;
+    float3 P = float3((px - c) * (w / f), w);
+    float3 sx = ddx(P), sy = ddy(P);
+    float3 N = cross(sx, sy);
+    float nl = length(N);
+    if (!(nl > 0.0))
+        return tex.rgb;
+    N /= nl;
+    if (dot(N, P) > 0.0)
+        N = -N;
+    /* A texel's height in the surface's own units: the bump is as deep as
+     * a texel is wide, scaled. */
+    float texel = length(sx) / max(length(duvx * float2(mw, mh)), 1.0e-6);
+    float k = 1.6 * texel;
+    float dbx = dot(float2(hx, hy), duvx) * k;
+    float dby = dot(float2(hx, hy), duvy) * k;
+    /* Mikkelsen's surface gradient: no tangent frame needed. */
+    float3 r1 = cross(sy, N), r2 = cross(N, sx);
+    float det = dot(sx, r1);
+    float3 grad = sign(det) * (dbx * r1 + dby * r2);
+    float3 Nb = normalize(abs(det) * N - grad);
+    float2 lxy = asfloat(pd[19].zw);
+    float3 L = float3(lxy, sqrt(saturate(1.0 - dot(lxy, lxy))) *
+                           ((pd[19].x & 0x08000000u) != 0 ? -1.0 : 1.0));
+    float base = saturate(dot(N, L)), bumped = saturate(dot(Nb, L));
+    float shade = clamp(1.0 + 1.4 * (bumped - base), 0.55, 1.45);
+    float3 V = -normalize(P);
+    float3 H = normalize(L + V);
+    float lum = dot(float3(tex.rgb) / 255.0, float3(0.299, 0.587, 0.114));
+    float shine = smoothstep(0.45, 0.95, lum) * 0.55;
+    float spec = pow(saturate(dot(Nb, H)), 40.0) * shine;
+    float3 col = float3(tex.rgb) * shade + 255.0 * spec * float3(1.0, 0.97, 0.9);
+    return uint3(clamp(col + 0.5, 0.0, 255.0));
+}
 
 MainPSOut main_ps(MainOut i)
 {
@@ -420,6 +484,26 @@ MainPSOut main_ps(MainOut i)
             tex.g = combine_i(mix0.z, fac.g, 0, t0.c.g, t0.c.a, tc0.z);
             tex.b = combine_i(mix0.z, fac.b, 0, t0.c.b, t0.c.a, tc0.z);
             tex.a = combine_i(tc0.x, fac.a, 0, t0.c.a, t0.c.a, tc0.w);
+        }
+        /* [graphics] material_lighting: the texture's own detail read as
+         * a height, lit by the sun. Applied as a difference from the flat
+         * surface's lighting, so the game's baked light stays as it was
+         * on average and only the bumps and a highlight are added. */
+        if (asfloat(pd[19].y) > 0.0 && !flat)
+            tex.rgb = material_light(tex, t0, dxv, dyv, i.pos.xy, i.oow);
+        /* F10: each class its own tint, over the texture's brightness. */
+        if ((pd[19].x & 0x80000000u) != 0 && !flat) {
+            static const float3 tint[8] = {
+                float3(0.5, 0.5, 0.5), float3(0.1, 0.35, 1.0),
+                float3(0.3, 1.0, 1.0), float3(0.15, 0.9, 0.15),
+                float3(1.0, 0.85, 0.2), float3(1.0, 0.2, 0.15),
+                float3(0.5, 0.5, 0.5), float3(0.5, 0.5, 0.5),
+            };
+            uint cl = (pd[19].x >> 28) & 7u;
+            float l = dot(float3(tex.rgb), float3(0.299, 0.587, 0.114)) / 255.0;
+            float3 v = cl == 0 ? float3(l, l, l) * 0.6
+                               : tint[cl] * (0.35 + 0.65 * l);
+            tex.rgb = uint3(clamp(v * 255.0 + 0.5, 0.0, 255.0));
         }
     }
 

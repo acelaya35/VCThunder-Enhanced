@@ -94,6 +94,7 @@ static SDL_GPUGraphicsPipeline *s_speed_blur_pipe;
  * vglSpeedBlur), eased toward per displayed picture so a 30 Hz signal moves
  * smoothly at 240. */
 static volatile LONG s_speed_target;
+static int s_class_view;
 static float s_speed_now;
 static LARGE_INTEGER s_speed_last;
 static SDL_GPUGraphicsPipeline *s_aa_pipe, *s_bloom_down_pipe;
@@ -1462,6 +1463,7 @@ int vgl_gpu_open(void *caller_window, int w, int h, int raster_w, int raster_h,
     if (s_scale > 1)
         vgl_log(0, "gpu: 2D layer magnified by %s, 3D textures by %s",
                 vgl_cfg.upscale_2d, vgl_cfg.texmag);
+    vgl_log(0, "gpu: material lighting %s", vgl_cfg.material ? "on" : "off");
     vgl_log(0, "gpu: anti-aliasing %s, ambient occlusion %d, speed blur %d, "
                "bloom %d, sun shafts %d, colour grading %d, crt %d",
             vgl_cfg.antialias ? "on" : "off", vgl_cfg.ao, vgl_cfg.speed_blur,
@@ -1726,6 +1728,48 @@ static void fill_ps(ps_data_t *ps, int need_tex, int need_tmu1)
     /* [graphics] anisotropy: 1 keeps Glide's LOD exactly; FORCELOD, a
      * diagnostic, wants the levels it names. */
     ps->u[18][3] = vgl_opt.forcelod ? 1u : (unsigned)vgl_cfg.anisotropy;
+    /* [graphics] material_lighting: the picture's centre and focal length
+     * in target pixels, and the light: toward the game's sun where it has
+     * shown one, else from above and behind the camera. */
+    if (vgl_cfg.material && need_tex) {
+        float cx = (float)((s_rx * 2 + s_rw) * s_scale) * 0.5f;
+        float cy = (float)((s_ry * 2 + s_rh) * s_scale) * 0.5f;
+        float f = (float)(s_rh * s_scale) * 0.9f, lx, ly, lz, n;
+        unsigned behind = 0;
+
+        if (s_sun_seen) {
+            lx = ((float)s_rx + s_sun_u * (float)s_rw) * (float)s_scale - cx;
+            ly = ((float)s_ry + s_sun_v * (float)s_rh) * (float)s_scale - cy;
+            lx /= f; ly /= f; lz = 1.0f;
+        } else {
+            lx = 0.3f; ly = -0.85f; lz = -0.45f;
+            behind = 1;
+        }
+        n = sqrtf(lx * lx + ly * ly + lz * lz);
+        lx /= n; ly /= n;
+        ps->u[19][0] = ((unsigned)cx & 0x3fffu) |
+                       (((unsigned)cy & 0x1fffu) << 14) | (behind << 27);
+        memcpy(&ps->u[19][1], &f, 4);
+        memcpy(&ps->u[19][2], &lx, 4);
+        memcpy(&ps->u[19][3], &ly, 4);
+    }
+    /* Unit 0's material class, and F10's view of it. */
+    if (need_tex) {
+        /* The unit whose texels the draw shows: unit 1's when unit 0 only
+         * passes it on (Hydro's boats and spray draw so, with unit 0 still
+         * holding the last track texture), none when unit 0 makes zero. */
+        int c = vgl.tmu[0].c_func, cls;
+
+        if (c == VGL_CF_ZERO)
+            cls = 0;
+        else if (c == VGL_CF_SCALE_OTHER)
+            cls = need_tmu1 ? texture_class(1) : 0;
+        else
+            cls = texture_class(0);
+        ps->u[19][0] |= (unsigned)(cls & 7) << 28;
+    }
+    if (s_class_view)
+        ps->u[19][0] |= 0x80000000u;
     texture_uniform(ps, 0, 8); texture_uniform(ps, 1, 11);
     for (i = 0; i < 64; i++)
         ps->u[14 + i / 16][(i / 4) & 3] |=
@@ -1875,6 +1919,21 @@ static void build_vertices(float vd[12][4], const float *const v[3],
         tie_compensate(vd, nudge);
 }
 
+/* F9 in the host: [graphics] material_lighting on or off, from the next
+ * draw state on. */
+/* F10 in the host: every 3D surface tinted by its material class. */
+void __stdcall vglMaterialView(int on)
+{
+    s_class_view = on != 0;
+    s_draw_state.valid = 0;
+}
+
+void __stdcall vglSetMaterial(int on)
+{
+    vgl_cfg.material = on != 0;
+    s_draw_state.valid = 0;
+}
+
 void __stdcall vglSpeedBlur(int permille)
 {
     InterlockedExchange(&s_speed_target,
@@ -1937,6 +1996,12 @@ void vgl_gpu_draw_triangle(const float *a, const float *b, const float *c)
     int need_tex, need_tmu1, is2d;
 
     if (!s_open || !a || !b || !c) return;
+    if (s_class_view) {
+        texture_class_tell(0, (a[0] + b[0] + c[0]) / 3.0f,
+                           (a[1] + b[1] + c[1]) / 3.0f, a[8]);
+        texture_class_tell(1, (a[0] + b[0] + c[0]) / 3.0f,
+                           (a[1] + b[1] + c[1]) / 3.0f, a[8]);
+    }
     if (s_sun_scope && s_sun_tris < 2) {
         int k;
         for (k = 0; k < 3; k++) {

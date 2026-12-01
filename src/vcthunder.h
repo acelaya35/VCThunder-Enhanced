@@ -741,6 +741,13 @@ void arctic_mods_redirect(char *path, size_t cap);
 /* glide_bind.c: an HD picture for the texture whose largest level has key
  * (asset_codec.c's tex_hd_key). */
 int  glide_set_hd_texture(uint64_t key, const uint8_t *rgba, int w, int h);
+/* materials.c: Hydro's track textures sorted into material classes, sent
+ * to the renderer the first time HT.R2 is opened; a replaced texture's
+ * texels take its class too (tex_mods.c). */
+void materials_r2_opened(const char *path);
+void materials_replaced(const char *name, uint32_t fmt, uint32_t w, uint32_t h,
+                        uint32_t bpp, const uint8_t *texels);
+int  glide_set_material_class(uint64_t key, int cls);
 /* [graphics] boost_effect's speed blur: on (1000) or off (0), boost.c. */
 void glide_speed_blur(int permille);
 /* Around the game's own lens-flare draw: its first quad is the sun. */
@@ -972,6 +979,7 @@ typedef struct {
     char crt[12];         /* off | scanlines | full */
     int  ambient_occlusion; /* soft shadows in creases and corners */
     char sun_shafts[8];   /* off | subtle | strong */
+    int  material_lighting; /* bumps and highlights from the textures */
     char frame_rate[4];   /* 30 | 60 | 120 | 240: 1, 3 or 7 in-betweens a tick */
     char vsync[8];        /* auto | off: tear-free presentation, or immediate */
     /* Which entry of the GAME'S OWN video-mode table _init3dfx_Init selects.

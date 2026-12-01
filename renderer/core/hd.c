@@ -125,3 +125,61 @@ fail:
     memset(e, 0, sizeof *e);
     return 0;
 }
+
+/* ---- material classes ---------------------------------------------------
+ * What a texture is a picture of, as the host sorted it: water, a
+ * waterfall, grass, sand or rock (VGL_MAT_*), for the effects that treat
+ * each differently. Keyed as the HD pictures are, by the texels the game
+ * downloads. An open-addressed table the host fills at startup; a slot's
+ * class is written before its key is published. */
+#define VGL_CLASS_SLOTS 16384
+
+static volatile LONG64 s_class_key[VGL_CLASS_SLOTS];
+static uint8_t         s_class[VGL_CLASS_SLOTS];
+static volatile LONG   s_class_count;
+
+int __stdcall vglSetMaterialClass(uint32_t key_lo, uint32_t key_hi, int cls)
+{
+    uint64_t key = (uint64_t)key_hi << 32 | key_lo;
+    unsigned i, h;
+
+    if (!key || cls <= 0 || cls >= VGL_MAT_COUNT)
+        return 0;
+    h = (unsigned)(key ^ key >> 29) & (VGL_CLASS_SLOTS - 1);
+    for (i = 0; i < VGL_CLASS_SLOTS; i++, h = (h + 1) & (VGL_CLASS_SLOTS - 1)) {
+        uint64_t k = (uint64_t)s_class_key[h];
+        if (k == key) {
+            s_class[h] = (uint8_t)cls;
+            return 1;
+        }
+        if (!k) {
+            s_class[h] = (uint8_t)cls;
+            InterlockedExchange64(&s_class_key[h], (LONG64)key);
+            InterlockedIncrement(&s_class_count);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+unsigned vgl_class_count(void)
+{
+    return (unsigned)InterlockedCompareExchange(&s_class_count, 0, 0);
+}
+
+int vgl_class_find(uint64_t key)
+{
+    unsigned i, h;
+
+    if (!key || !vgl_class_count())
+        return 0;
+    h = (unsigned)(key ^ key >> 29) & (VGL_CLASS_SLOTS - 1);
+    for (i = 0; i < VGL_CLASS_SLOTS; i++, h = (h + 1) & (VGL_CLASS_SLOTS - 1)) {
+        uint64_t k = (uint64_t)s_class_key[h];
+        if (k == key)
+            return s_class[h];
+        if (!k)
+            return 0;
+    }
+    return 0;
+}

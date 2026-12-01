@@ -6,6 +6,7 @@
  */
 #include "vcthunder.h"
 #include "glide_int.h"
+#include "io.h"
 #include "bezel.h"
 #include "ini.h"
 
@@ -561,6 +562,8 @@ static void vcglide_configure(void)
                             !strcmp(g_cfg.colour_grading, "warm") ? "2" :
                             !strcmp(g_cfg.colour_grading, "cool") ? "3" : "0");
     SetEnvironmentVariableA("VCGLIDE_AO", g_cfg.ambient_occlusion ? "1" : "0");
+    SetEnvironmentVariableA("VCGLIDE_MATERIAL",
+                            g_cfg.material_lighting ? "1" : "0");
     SetEnvironmentVariableA("VCGLIDE_SHAFTS",
                             !strcmp(g_cfg.sun_shafts, "subtle") ? "1" :
                             !strcmp(g_cfg.sun_shafts, "strong") ? "2" : "0");
@@ -637,6 +640,19 @@ int glide_set_hd_texture(uint64_t key, const uint8_t *rgba, int w, int h)
     if (!fn)
         return 0;
     return fn((uint32_t)key, (uint32_t)(key >> 32), rgba, w, h);
+}
+
+int glide_set_material_class(uint64_t key, int cls)
+{
+    typedef int (__stdcall *cls_fn)(uint32_t, uint32_t, int);
+    static cls_fn fn;
+    static int looked;
+
+    if (!looked && s_glide) {
+        looked = 1;
+        fn = (cls_fn)(void *)GetProcAddress(s_glide, "vglSetMaterialClass@12");
+    }
+    return fn ? fn((uint32_t)key, (uint32_t)(key >> 32), cls) : 0;
 }
 
 void glide_speed_blur(int permille)
@@ -1544,12 +1560,96 @@ void glide_answer_window(void)
     }
 }
 
+/* F11 switches [graphics] material_lighting on and off as the game runs, to
+ * compare; the ini's value is where it starts. */
+static void material_key(void)
+{
+    typedef void (__stdcall *material_fn)(int);
+    static material_fn fn;
+    static int looked, down, on = -1;
+    int d;
+
+    if (!looked && s_glide) {
+        looked = 1;
+        fn = (material_fn)(void *)GetProcAddress(s_glide, "vglSetMaterial@4");
+    }
+    if (!fn)
+        return;
+    if (on < 0)
+        on = g_cfg.material_lighting != 0;
+    d = io_host_key_down(VK_F11);
+    if (d && !down) {
+        on = !on;
+        fn(on);
+        LOGI("graphics: F11: material lighting %s", on ? "on" : "off");
+    }
+    down = d;
+}
+
+/* F10 tints every 3D surface by its material class (materials.c), to check
+ * the sorting: water blue, waterfall cyan, grass green, sand yellow, rock
+ * red, the rest grey. */
+static void class_view_key(void)
+{
+    typedef void (__stdcall *view_fn)(int);
+    static view_fn fn;
+    static int looked, down, on;
+    int d;
+
+    if (!looked && s_glide) {
+        looked = 1;
+        fn = (view_fn)(void *)GetProcAddress(s_glide, "vglMaterialView@4");
+    }
+    if (!fn)
+        return;
+    d = io_host_key_down(VK_F10);
+    if (d && !down) {
+        on = !on;
+        fn(on);
+        LOGI("graphics: F10: material classes %s", on ? "shown" : "hidden");
+    }
+    down = d;
+}
+
+/* F9 pauses the game on the picture just shown, for a screenshot; F9 again
+ * goes on. The game's clock is held while it waits, so nothing jumps, and
+ * the window keeps answering (Escape still quits). F10 and F11 are read
+ * again once it goes on. */
+static void pause_key(void)
+{
+    static int down;
+    int d = io_host_key_down(VK_F9);
+
+    if (d && !down && window_input_focused()) {
+        LOGI("graphics: F9: paused");
+        timebase_pause(1);
+        for (;;) {
+            int k;
+
+            Sleep(15);
+            glide_answer_window();
+            if (window_gone())
+                break;
+            k = io_host_key_down(VK_F9);
+            if (k && !d)
+                break;
+            d = k;
+        }
+        timebase_pause(0);
+        LOGI("graphics: F9: resumed");
+        d = 1;
+    }
+    down = d;
+}
+
 static void gl_buffer_swap(int interval)
 {
     LARGE_INTEGER before = { 0 }, after = { 0 };
 
     ws_frame_boundary();
     boost_frame();
+    material_key();
+    class_view_key();
     /* Both titles fill their checksum cells during module init, well before
      * the first swap; this reads them until they are populated and then stops
      * asking. Diagnostic, and it writes nothing the game can see. */
@@ -1609,6 +1709,7 @@ static void gl_buffer_swap(int interval)
 
     window_hotkeys();
     glide_answer_window();
+    pause_key();
     if (window_gone())
         shim_exit(0, "host window destroyed");
 

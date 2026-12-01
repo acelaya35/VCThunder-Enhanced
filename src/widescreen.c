@@ -1799,14 +1799,16 @@ static void widescreen_settle(int native_width, int raster_width)
 void ws_arm(void)
 {
     widescreen_arm();
-    /* [graphics] sun_shafts start at Hydro's sun, which its lens-flare
-     * routine draws: hooked here when widescreen has not hooked it already.
-     * The depth it keeps only matters under a widescreen origin. */
-    if (!s_real_ws_lensflare && strcmp(g_cfg.sun_shafts, "off") &&
+    /* [graphics] sun_shafts and material_lighting take Hydro's sun from the
+     * sprite its lens-flare routine draws: hooked here when widescreen has
+     * not hooked it already, whatever the settings, as F9 can turn material
+     * lighting on mid-race. The depth it keeps only matters under a
+     * widescreen origin. */
+    if (!s_real_ws_lensflare &&
         G->ws_lensflare && G->hook_ws_lensflare) {
         s_real_ws_lensflare = (ws_void_fn)hook_call_through(
             G->ws_lensflare, (void *)gl_ws_lensflare, G->hook_ws_lensflare);
-        LOGI("graphics: sun shafts start at the game's own lens flare%s",
+        LOGI("graphics: the sun is the game's own lens flare%s",
              s_real_ws_lensflare ? "" : " -- refused; the picture is searched "
              "for the sun instead");
     }

@@ -109,6 +109,9 @@ SDL_GPUTexture *texture_for(int tmu);
  * shift is log2 of how much larger, large_lod the Glide level it stands for.
  * 0 when it is the game's own. */
 int  texture_hd(int tmu, int *large_lod);
+/* Its material class (VGL_MAT_*), 0 when none. */
+int  texture_class(int tmu);
+void texture_class_tell(int tmu, float x, float y, float oow);
 int  queue_rgba(SDL_GPUTexture *texture, unsigned level, unsigned w,
                 unsigned h, const void *pixels);
 int  upload_rgba(SDL_GPUTexture *texture, unsigned level, unsigned w,

@@ -759,6 +759,7 @@ static void build(const char *r2_path)
         } else {
             if (hd)
                 register_hd(e.name, t.fmt, t.w, t.h, t.bpp, texels, hd, pw, ph);
+            materials_replaced(e.name, t.fmt, t.w, t.h, t.bpp, texels);
             if (add_overlay((uint64_t)e.off + t.texel_off,
                             (uint32_t)t.texel_bytes, texels))
                 done++;

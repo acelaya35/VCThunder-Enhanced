@@ -140,6 +140,12 @@ SETTING("graphics", "ambient_occlusion",
              WARNING_NONE,
              "Soft shadows where surfaces meet and fold: corners, overhangs, "
              "where the shore meets the water. Graphics card only."))
+SETTING("graphics", "material_lighting",
+        STORE(VCT_STORE_BOOL, material_lighting, "false", NULL, 0, 0),
+        SHOW(GROUP_GFX_PICTURE, "Material lighting", ST_BOOL, SF_UNSHIPPED,
+             WARNING_NONE,
+             "Surfaces catch the sun: bumps from each texture's own detail and "
+             "highlights on bright, shiny parts. Graphics card only."))
 SETTING("graphics", "sun_shafts",
         STORE(VCT_STORE_ENUM, sun_shafts, "off", "off|subtle|strong", 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Sun shafts", ST_ENUM, SF_UNSHIPPED, WARNING_NONE,

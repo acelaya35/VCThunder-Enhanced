@@ -80,6 +80,8 @@ static HANDLE WINAPI ov_CreateFileA(LPCSTR name, DWORD access, DWORD share,
     else
         LOGT("CreateFileA '%s' access=0x%08lX (%s) -> %p", path,
              (unsigned long)access, writing ? "write" : "read", h);
+    if (h != INVALID_HANDLE_VALUE && !writing)
+        materials_r2_opened(path);
     tex_mods_opened(path, h, access);
     return h;
 }

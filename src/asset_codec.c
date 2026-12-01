@@ -4013,3 +4013,233 @@ int wms_blank(uint32_t w, uint32_t h, abuf_t *out)
     }
     return !out->oom;
 }
+
+/* ---- material classes --------------------------------------------------- */
+static const char *const k_mat_names[MAT_COUNT] = {
+    "none", "water", "waterfall", "grass", "sand", "rock"
+};
+
+const char *tex_material_name(int cls)
+{
+    return cls >= 0 && cls < MAT_COUNT ? k_mat_names[cls] : "none";
+}
+
+int tex_material_parse(const char *word)
+{
+    int i;
+
+    for (i = 0; i < MAT_COUNT; i++) {
+        const char *a = word, *b = k_mat_names[i];
+        while (*a && *b && (*a | 0x20) == *b)
+            a++, b++;
+        if (!*b && (!*a || *a == ' ' || *a == '\t' || *a == '\r' || *a == '#'))
+            return i;
+    }
+    return -1;
+}
+
+/* Hue in degrees, saturation and value, all of one RGB. */
+static void rgb_hsv(float r, float g, float b, float *h, float *s, float *v)
+{
+    float mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    float mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    float d = mx - mn;
+
+    *v = mx;
+    *s = mx > 0.0f ? d / mx : 0.0f;
+    if (d <= 0.0f)
+        *h = 0.0f;
+    else if (mx == r)
+        *h = 60.0f * fmodf((g - b) / d + 6.0f, 6.0f);
+    else if (mx == g)
+        *h = 60.0f * ((b - r) / d + 2.0f);
+    else
+        *h = 60.0f * ((r - g) / d + 4.0f);
+}
+
+int tex_material_class(const uint8_t *rgba, uint32_t w, uint32_t h)
+{
+    double hx = 0, hy = 0, sat = 0, val = 0, cut = 0, gx = 0, gy = 0;
+    double n = (double)w * h, wsum = 0;
+    float hue, s, v;
+    uint32_t x, y;
+
+    if (!rgba || w < 4 || h < 4)
+        return MAT_NONE;
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            const uint8_t *p = rgba + ((size_t)y * w + x) * 4;
+            float ph, ps, pv;
+            double l = 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+
+            if (p[3] < 128)
+                cut += 1.0;
+            rgb_hsv(p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f, &ph, &ps, &pv);
+            /* The mean hue as an angle, weighted by how coloured it is. */
+            hx += cos(ph * 3.14159265 / 180.0) * ps;
+            hy += sin(ph * 3.14159265 / 180.0) * ps;
+            wsum += ps;
+            sat += ps;
+            val += pv;
+            if (x + 1 < w) {
+                const uint8_t *q = p + 4;
+                gx += fabs(0.299 * q[0] + 0.587 * q[1] + 0.114 * q[2] - l);
+            }
+            if (y + 1 < h) {
+                const uint8_t *q = p + (size_t)w * 4;
+                gy += fabs(0.299 * q[0] + 0.587 * q[1] + 0.114 * q[2] - l);
+            }
+        }
+    if (cut / n > 0.08)
+        return MAT_NONE;                /* a cut-out: leaves, a fence, a sign */
+    s = (float)(sat / n);
+    v = (float)(val / n);
+    hue = wsum > 0 ? (float)(atan2(hy, hx) * 180.0 / 3.14159265) : 0.0f;
+    if (hue < 0.0f)
+        hue += 360.0f;
+    {
+        double rough = (gx / (n - h) + gy / (n - w)) / 510.0;
+        double streak = gx / (gy + 1.0);
+
+        /* Falling water: pale, blue or white, its detail running down. */
+        if (v > 0.55f && s < 0.5f && streak > 1.7 &&
+            (s < 0.18f || (hue > 165.0f && hue < 255.0f)))
+            return MAT_WATERFALL;
+        if (s > 0.22f && hue > 165.0f && hue < 255.0f && v > 0.18f)
+            return MAT_WATER;
+        if (s > 0.2f && hue > 65.0f && hue < 165.0f)
+            return MAT_GRASS;
+        if (s > 0.12f && s < 0.62f && hue > 22.0f && hue < 62.0f && v > 0.5f)
+            return MAT_SAND;
+        if (rough > 0.025 && v > 0.12f && v < 0.78f &&
+            (s < 0.24f || (hue > 8.0f && hue < 50.0f && v < 0.5f)))
+            return MAT_ROCK;
+    }
+    return MAT_NONE;
+}
+
+/* The share of a texture's pixels that are cut out (alpha below half). */
+static double cutout_share(const uint8_t *rgba, uint32_t w, uint32_t h)
+{
+    size_t i, count = (size_t)w * h, cut = 0;
+
+    for (i = 0; i < count; i++)
+        cut += rgba[i * 4 + 3] < 128;
+    return count ? (double)cut / (double)count : 0.0;
+}
+
+/* How rough a texture is: the mean step in brightness to the next pixel
+ * right and down, 0..1. */
+static double roughness(const uint8_t *rgba, uint32_t w, uint32_t h)
+{
+    double sum = 0;
+    uint32_t x, y;
+
+    if (w < 2 || h < 2)
+        return 0.0;
+    for (y = 0; y + 1 < h; y++)
+        for (x = 0; x + 1 < w; x++) {
+            const uint8_t *p = rgba + ((size_t)y * w + x) * 4;
+            const uint8_t *r = p + 4, *d = p + (size_t)w * 4;
+            double l = 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+            sum += fabs(0.299 * r[0] + 0.587 * r[1] + 0.114 * r[2] - l) +
+                   fabs(0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2] - l);
+        }
+    return sum / ((double)(w - 1) * (h - 1) * 510.0);
+}
+
+int tex_terrain_class(const uint8_t *rgba, uint32_t w, uint32_t h)
+{
+    double grass = 0, sand = 0, n = 0;
+    size_t i, count = (size_t)w * h;
+
+    for (i = 0; i < count; i++) {
+        const uint8_t *p = rgba + i * 4;
+        float hue, s, v;
+
+        if (p[3] < 128)
+            continue;
+        rgb_hsv(p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f, &hue, &s, &v);
+        n += 1.0;
+        if (s > 0.15f && hue > 60.0f && hue < 170.0f && v > 0.08f)
+            grass += 1.0;
+        else if (s > 0.12f && s < 0.65f && hue > 20.0f && hue < 60.0f &&
+                 v > 0.45f)
+            sand += 1.0;
+    }
+    if (n <= 0)
+        return MAT_NONE;
+    if (grass / n >= 0.25)
+        return MAT_GRASS;
+    if (sand / n >= 0.5)
+        return MAT_SAND;
+    return MAT_ROCK;
+}
+
+/* Hydro's groups that are never the ground: buildings and their walls,
+ * vehicles, signs, effects, the sky, and the vines, palms and bushes the
+ * game already draws. */
+static const char *const k_hydro_made[] = {
+    "BLDG", "BUIL", "SKY_", "EXP1", "SIGN", "CHUR", "BOAT", "FIRE", "BRID",
+    "CRUI", "JUNK", "SUBW", "SAIL", "RAIL", "MIG_", "BATT", "B29_", "SUB_",
+    "STAT", "PALA", "NEWY", "GNDL", "FARM", "F86_", "CARO", "TECO", "SUBN",
+    "PTBO", "INST", "TORC", "TILE", "PLAN", "LITE", "CANO", "SNKE", "OILT",
+    "BLIM", "TENT", "TEMP", "SHIP", "SEWE", "PILI", "MARI", "MARB", "LANT",
+    "HUTA", "HUTW", "HUTP", "HUTS", "HELI", "HANG", "CRNE", "BALL", "STUC",
+    "STLI", "SLCO", "SHIN", "REFI", "PLMF", "PLMT", "PAGO", "OILD", "NEON",
+    "MEDU", "LGLW", "LAVA", "KITE", "JUCR", "FINI", "DOCK", "CRWD", "COIN",
+    "TREE", "BUSH", "VINE", "VINH", "CONC", "ROOF", "CARR", "WOOD", "WAGO",
+    "TUBE", "TRUC", "TOWR", "PIPE", "PICT", "PAIN", "MONO", "HOTE", "FLAG",
+    "DAM_", "COPH", "COPC", "COPB", "BUDD", "BANN", "STAR", "P0WB", "MTRB",
+    "MTLR", "HAPI", "HALL", "GALL", "FWHL", "FISH", "DAUP", "CYCL", "CRAT",
+    "CLTO", "CHAS", "CATW", "CARV", "CART", "BEAR", "ARMS", "ANTE", "SPHX",
+    "CHAN", "CHAI", "CEIL", "CARP", "CABL", "DOOR", "FLOO", "LTHS", "LIGH",
+    "LASR", "IGLO", "POST", "ROAD", "RING", "RBOW", "TRAN", "VALV", "WHAL",
+    "ORCA", "DOLP", "PENG", "BIRD", "HORS", "CROC", "DRAG", "SPID", "SKUL",
+    "MONK", "GEMS", "GLOW", "SMOK", "SPOT", "SNOW", "ICE_", "ICEB",
+};
+
+int hydro_material_class(const char *name, const uint8_t *rgba, uint32_t w,
+                         uint32_t h)
+{
+    static const char *const water[] = { "WAT1", "WATR", "WATA" };
+    char g[5];
+    size_t i;
+
+    if (strlen(name) < 8)
+        return -1;
+    memcpy(g, name + 3, 4);
+    g[4] = '\0';
+    for (i = 0; i < sizeof water / sizeof water[0]; i++)
+        if (!strcmp(g, water[i]))
+            /* WATR_W2n are the waterfalls' sheets (W20 the middle, W21
+             * and W22 its faded edges); the other WATR_Wnn are spray, mist
+             * puffs (W03) and droplets (W04), and belong to nothing. */
+            return strcmp(g, "WATR") || name[8] != 'W' ? MAT_WATER
+                 : name[9] == '2'                     ? MAT_WATERFALL
+                                                      : MAT_NONE;
+    /* Venice's house walls: WA and their colour (WABR, WAGR, WAWH...);
+     * WALL, the stone walls and cliff faces, is the ground's. */
+    if (g[0] == 'W' && g[1] == 'A' && strcmp(g, "WALL"))
+        return MAT_NONE;
+    for (i = 0; i < sizeof k_hydro_made / sizeof k_hydro_made[0]; i++)
+        if (!strcmp(g, k_hydro_made[i]))
+            return MAT_NONE;
+    if (!rgba)
+        return -1;
+    /* A cut-out is a vine, a palm or a fence the game already draws. */
+    if (cutout_share(rgba, w, h) > 0.02)
+        return MAT_NONE;
+    if (!strcmp(g, "GRAS") || !strcmp(g, "JUNG"))
+        return MAT_GRASS;
+    if (!strcmp(g, "SAND") || !strcmp(g, "DESA"))
+        return MAT_SAND;
+    /* Everything else natural enough to be the ground: grass by any real
+     * share of green, sand, else rock where it is rough, as a cliff is. */
+    {
+        int t = tex_terrain_class(rgba, w, h);
+        if (t == MAT_ROCK && roughness(rgba, w, h) < 0.03)
+            return MAT_NONE;            /* smooth and grey: made, not rock */
+        return t;
+    }
+}

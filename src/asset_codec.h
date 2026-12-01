@@ -206,6 +206,29 @@ int  model_from_obj(const uint8_t *obj, size_t n, const uint8_t *refs,
                     model_built_t *out, char *why, size_t whysz);
 void model_built_free(model_built_t *b);
 
+/* ---- material classes --------------------------------------------------- */
+/* What a texture is a picture of, for the renderer's material effects; the
+ * numbers are the renderer's VGL_MAT_*. */
+enum { MAT_NONE, MAT_WATER, MAT_WATERFALL, MAT_GRASS, MAT_SAND, MAT_ROCK,
+       MAT_COUNT };
+/* A guess from the largest level's RGBA: its colour (hue, saturation and
+ * brightness, weighted by saturation), how rough it is, whether its detail
+ * runs in vertical streaks, and whether it is a cut-out (then none). */
+int         tex_material_class(const uint8_t *rgba, uint32_t w, uint32_t h);
+/* A ground texture's kind: grass, sand or rock, by which its pixels
+ * mostly are (grass from a quarter green). */
+int         tex_terrain_class(const uint8_t *rgba, uint32_t w, uint32_t h);
+/* Hydro's track textures: water by their names' group (the four letters
+ * after the track and kind: WAT1, WATR), none for the groups that are
+ * made things (buildings, signs, the sky...) and for any cut-out (the
+ * game's own vines and palms); everything else by tex_terrain_class, rock
+ * only where rough. -1 when there is nothing to go on. */
+int         hydro_material_class(const char *name, const uint8_t *rgba,
+                                 uint32_t w, uint32_t h);
+const char *tex_material_name(int cls);
+/* "water", "grass"...; -1 when the word is not one. */
+int         tex_material_parse(const char *word);
+
 /* ---- Arctic's .mif models ----------------------------------------------- */
 /* A .mif is chunks (tag 0xccc0..0xccc9, size, then size bytes); the models
  * are 0xccc1 chunks: a 96-byte header (name at 8, (vertices-1)*7 at 60,

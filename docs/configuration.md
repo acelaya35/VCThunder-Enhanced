@@ -162,6 +162,23 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   3D picture's depth: soft shadows where surfaces meet and fold, and rays from the sun and bright
   sky through what stands in front of it. They work on the scene before the HUD and menus go over
   it, are off by default and are GPU only.
+- `material_lighting` (`true` or `false`, off by default) makes surfaces catch the sun: each 3D
+  texture's own detail is read as bumps, lit from the sun (Hydro's own, where its lens flare has
+  shown it; from above and behind otherwise), with highlights on bright, shiny parts. It adds to
+  the game's baked lighting rather than replacing it. GPU only. **F11** switches it on and off
+  during play, to compare; the setting is where it starts.
+- **Material classes** (Hydro): the effects that treat water, waterfalls, grass, sand and rock
+  differently need to know which textures are which. The first time Hydro opens `HT.R2` every
+  track texture is sorted: `WAT1`/`WATR` by name are water (`WATR_W2n`, the waterfalls' sheets, are waterfall; the other `WATR_W` textures, spray and mist, none);
+  made things by their name's group (buildings, signs, vehicles, the sky) and any texture with
+  cut-out transparency (the game's own vines, palms and fences) are none; the rest are grass
+  when a quarter of them is green, sand, or rock where rough, as a cliff is.
+  `<mods_dir>\hydro\materials_auto.txt` lists what each got. A line `NAME class` in
+  `materials.txt` beside it overrides one (`none`, `water`, `waterfall`, `grass`, `sand`, `rock`).
+  **F10** in a race tints every 3D surface by its class to check them: water blue, waterfall
+  cyan, grass green, sand yellow, rock red, the rest grey.
+- **F9** pauses the game on the picture on screen, for a screenshot, and F9 again goes on. The
+  game's clock is held, so nothing jumps; the sound keeps playing what it was.
 - `anisotropy` keeps 3D textures sharp where a surface is seen edge-on, the track ahead above
   all. Glide takes a texture's level from its longest step across a pixel, which blurs such a
   surface; with `2`..`16` the GPU takes a level up to that many times finer and that many samples
@@ -573,6 +590,7 @@ trims (§4.3.1).
 | `colour_grading` | `off` | `off` \| `vivid` \| `warm` \| `cool`; the 3D picture's contrast and colour, GPU only (§3.2) |
 | `ambient_occlusion` | `false` | `true` \| `false`; soft shadows where surfaces meet, GPU only (§3.2) |
 | `sun_shafts` | `off` | `off` \| `subtle` \| `strong`; rays from the sun and bright sky, GPU only (§3.2) |
+| `material_lighting` | `false` | `true` \| `false`; bumps and highlights from each texture, lit by the sun, GPU only (§3.2) |
 | `crt` | `off` | `off` \| `scanlines` \| `full`; the whole picture as a tube monitor, GPU only (§3.2) |
 | `anisotropy` | `8` | 1..16; 1 is off. 3D textures seen edge-on, GPU only (§3.2) |
 | `lod_distance` | `100` | 100..500 %: each mesh keeps its detail that much further away; 500 never lowers it. Hydro and Offroad; picture only, never the race |
