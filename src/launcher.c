@@ -967,6 +967,9 @@ static const struct { const char *key, *value, *text; } k_choice_text[] = {
     { "colour_grading",   "vivid",       "Vivid"                },
     { "colour_grading",   "warm",        "Warm"                 },
     { "colour_grading",   "cool",        "Cool"                 },
+    { "sun_shafts",       "off",         "Off"                  },
+    { "sun_shafts",       "subtle",      "Subtle"               },
+    { "sun_shafts",       "strong",      "Strong"               },
     { "crt",              "off",         "Off"                  },
     { "crt",              "scanlines",   "Scanlines"            },
     { "crt",              "full",        "Full tube (curve and mask)" },
@@ -2621,7 +2624,8 @@ static int setting_inert(unsigned index)
     if (!strcmp(d->key, "render_scale") || !strcmp(d->key, "vsync") ||
         !strcmp(d->key, "anisotropy") || !strcmp(d->key, "anti_aliasing") ||
         !strcmp(d->key, "bloom") || !strcmp(d->key, "colour_grading") ||
-        !strcmp(d->key, "crt"))
+        !strcmp(d->key, "crt") || !strcmp(d->key, "ambient_occlusion") ||
+        !strcmp(d->key, "sun_shafts"))
         return !_stricmp(renderer, "cpu");
     if (!strcmp(d->key, "texmag") || !strcmp(d->key, "upscale_2d"))
         return !_stricmp(renderer, "cpu") ||

@@ -359,6 +359,10 @@ void vgl_init(void)
     if (vgl_cfg.bloom < 0 || vgl_cfg.bloom > 3) vgl_cfg.bloom = 0;
     vgl_cfg.grade          = (int)cfg_num("VCGLIDE_GRADE", 0);
     if (vgl_cfg.grade < 0 || vgl_cfg.grade > 3) vgl_cfg.grade = 0;
+    vgl_cfg.ao             = (int)cfg_num("VCGLIDE_AO", 0);
+    vgl_cfg.ao = vgl_cfg.ao != 0;
+    vgl_cfg.shafts         = (int)cfg_num("VCGLIDE_SHAFTS", 0);
+    if (vgl_cfg.shafts < 0 || vgl_cfg.shafts > 2) vgl_cfg.shafts = 0;
     vgl_cfg.crt            = (int)cfg_num("VCGLIDE_CRT", 0);
     if (vgl_cfg.crt < 0 || vgl_cfg.crt > 2) vgl_cfg.crt = 0;
     vgl_cfg.anisotropy     = (int)cfg_num("VCGLIDE_ANISOTROPY", 1);

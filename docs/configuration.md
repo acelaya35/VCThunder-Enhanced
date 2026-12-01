@@ -158,6 +158,10 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   between the game's 400 rows, and with `full` the tube's curve, colour mask and dark corners. The
   rows need at least two window pixels each to show, so it wants a window of twice the raster or
   more. All three are off by default and GPU only.
+- `ambient_occlusion` (`true` or `false`) and `sun_shafts` (`off`, `subtle`, `strong`) read the
+  3D picture's depth: soft shadows where surfaces meet and fold, and rays from the sun and bright
+  sky through what stands in front of it. They work on the scene before the HUD and menus go over
+  it, are off by default and are GPU only.
 - `anisotropy` keeps 3D textures sharp where a surface is seen edge-on, the track ahead above
   all. Glide takes a texture's level from its longest step across a pixel, which blurs such a
   surface; with `2`..`16` the GPU takes a level up to that many times finer and that many samples
@@ -567,6 +571,8 @@ trims (§4.3.1).
 | `anti_aliasing` | `true` | `true` \| `false`; smooths the 3D picture's edges, GPU only (§3.2) |
 | `bloom` | `off` | `off` \| `subtle` \| `normal` \| `strong`; glow on the 3D picture's bright parts, GPU only (§3.2) |
 | `colour_grading` | `off` | `off` \| `vivid` \| `warm` \| `cool`; the 3D picture's contrast and colour, GPU only (§3.2) |
+| `ambient_occlusion` | `false` | `true` \| `false`; soft shadows where surfaces meet, GPU only (§3.2) |
+| `sun_shafts` | `off` | `off` \| `subtle` \| `strong`; rays from the sun and bright sky, GPU only (§3.2) |
 | `crt` | `off` | `off` \| `scanlines` \| `full`; the whole picture as a tube monitor, GPU only (§3.2) |
 | `anisotropy` | `8` | 1..16; 1 is off. 3D textures seen edge-on, GPU only (§3.2) |
 | `lod_distance` | `100` | 100..500 %: each mesh keeps its detail that much further away; 500 never lowers it. Hydro and Offroad; picture only, never the race |

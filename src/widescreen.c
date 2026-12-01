@@ -369,7 +369,9 @@ static void __cdecl gl_ws_lensflare(void)
     if (!s_real_ws_lensflare)
         return;
     s_ws_lensflare_depth++;
+    glide_sun_scope(1);
     s_real_ws_lensflare();
+    glide_sun_scope(0);
     s_ws_lensflare_depth--;
 }
 
@@ -1797,6 +1799,17 @@ static void widescreen_settle(int native_width, int raster_width)
 void ws_arm(void)
 {
     widescreen_arm();
+    /* [graphics] sun_shafts start at Hydro's sun, which its lens-flare
+     * routine draws: hooked here when widescreen has not hooked it already.
+     * The depth it keeps only matters under a widescreen origin. */
+    if (!s_real_ws_lensflare && strcmp(g_cfg.sun_shafts, "off") &&
+        G->ws_lensflare && G->hook_ws_lensflare) {
+        s_real_ws_lensflare = (ws_void_fn)hook_call_through(
+            G->ws_lensflare, (void *)gl_ws_lensflare, G->hook_ws_lensflare);
+        LOGI("graphics: sun shafts start at the game's own lens flare%s",
+             s_real_ws_lensflare ? "" : " -- refused; the picture is searched "
+             "for the sun instead");
+    }
 }
 
 void ws_settle(int native_width, int raster_width)

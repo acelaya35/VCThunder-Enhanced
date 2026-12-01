@@ -133,6 +133,17 @@ SETTING("graphics", "colour_grading",
              WARNING_NONE,
              "Gives the 3D picture more contrast and colour (vivid), or a warmer "
              "or cooler tint. Off is the arcade's colours. Graphics card only."))
+SETTING("graphics", "ambient_occlusion",
+        STORE(VCT_STORE_BOOL, ambient_occlusion, "false", NULL, 0, 0),
+        SHOW(GROUP_GFX_PICTURE, "Ambient occlusion", ST_BOOL, SF_UNSHIPPED,
+             WARNING_NONE,
+             "Soft shadows where surfaces meet and fold: corners, overhangs, "
+             "where the shore meets the water. Graphics card only."))
+SETTING("graphics", "sun_shafts",
+        STORE(VCT_STORE_ENUM, sun_shafts, "off", "off|subtle|strong", 0, 0),
+        SHOW(GROUP_GFX_PICTURE, "Sun shafts", ST_ENUM, SF_UNSHIPPED, WARNING_NONE,
+             "Rays of light from the sun and bright sky through the scenery "
+             "in front of it. Graphics card only."))
 SETTING("graphics", "crt",
         STORE(VCT_STORE_ENUM, crt, "off", "off|scanlines|full", 0, 0),
         SHOW(GROUP_GFX_PICTURE, "CRT effect", ST_ENUM, SF_UNSHIPPED, WARNING_NONE,

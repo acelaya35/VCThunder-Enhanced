@@ -82,6 +82,11 @@ static SDL_GPUSampler *s_bezel_sampler;
 static SDL_GPUShader *s_gamma_ps, *s_aa_ps;
 static SDL_GPUShader *s_bloom_down_ps, *s_bloom_blur_ps, *s_post_final_ps;
 static SDL_GPUShader *s_crt_ps;
+static SDL_GPUShader *s_ao_ps, *s_depth_fx_ps;
+static SDL_GPUShader *s_sky_mask_ps, *s_sun_find_ps, *s_shafts_ps;
+static SDL_GPUGraphicsPipeline *s_ao_pipe, *s_depth_fx_pipe;
+static SDL_GPUGraphicsPipeline *s_sky_mask_pipe, *s_sun_find_pipe;
+static SDL_GPUGraphicsPipeline *s_shafts_pipe;
 static SDL_GPUGraphicsPipeline *s_aa_pipe, *s_bloom_down_pipe;
 static SDL_GPUGraphicsPipeline *s_bloom_blur_pipe, *s_post_final_pipe;
 static SDL_GPUGraphicsPipeline *s_crt_pipe;
@@ -90,6 +95,16 @@ static int s_crt_tried;
  * size to pass it between, and two at a quarter of it for the bloom. Made
  * at first use, released with the display. */
 static SDL_GPUTexture *s_post[2], *s_bloom_tex[2];
+static SDL_GPUTexture *s_ao_tex[2], *s_shaft_tex[2], *s_sun_tex;
+/* THE SUN, WHERE THE GAME SAYS IT IS. The host brackets the game's own
+ * lens-flare routine (vglSunScope); its first quad is the sun's sprite,
+ * drawn where the sun is. Its centre, as 0..1 of the raster, holds for a few
+ * frames; without it the sun is looked for in the picture. */
+static int      s_sun_scope, s_sun_tris;
+static float    s_sun_box[4];
+static float    s_sun_u, s_sun_v;
+static uint64_t s_sun_frame;
+static int      s_sun_seen;
 
 static void post_release(void)
 {
@@ -98,8 +113,13 @@ static void post_release(void)
     for (k = 0; k < 2; k++) {
         if (s_post[k]) SDL_ReleaseGPUTexture(device(), s_post[k]);
         if (s_bloom_tex[k]) SDL_ReleaseGPUTexture(device(), s_bloom_tex[k]);
-        s_post[k] = s_bloom_tex[k] = NULL;
+        if (s_ao_tex[k]) SDL_ReleaseGPUTexture(device(), s_ao_tex[k]);
+        if (s_shaft_tex[k]) SDL_ReleaseGPUTexture(device(), s_shaft_tex[k]);
+        s_post[k] = s_bloom_tex[k] = s_ao_tex[k] = NULL;
+        s_shaft_tex[k] = NULL;
     }
+    if (s_sun_tex) SDL_ReleaseGPUTexture(device(), s_sun_tex);
+    s_sun_tex = NULL;
 }
 int s_layered;
 static SDL_GPUGraphicsPipeline *s_gamma_pipe;
@@ -830,7 +850,7 @@ int vgl_gpu_preload(void)
     s_bloom_blur_ps = make_shader(DXBC(bloom_blur_ps),
                                   SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
     s_post_final_ps = make_shader(DXBC(post_final_ps),
-                                  SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
+                                  SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1);
     s_crt_ps = make_shader(DXBC(crt_ps), SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
     if (s_bloom_down_ps)
         s_bloom_down_pipe = layer_pipeline(s_bloom_down_ps, 0, 0, 1);
@@ -838,8 +858,16 @@ int vgl_gpu_preload(void)
         s_bloom_blur_pipe = layer_pipeline(s_bloom_blur_ps, 0, 0, 1);
     if (s_post_final_ps)
         s_post_final_pipe = layer_pipeline(s_post_final_ps, 0, 0, 1);
+#define FX(name, n) \
+    s_##name##_ps = make_shader(DXBC(name##_ps), SDL_GPU_SHADERSTAGE_FRAGMENT, \
+                                n, 1); \
+    if (s_##name##_ps) s_##name##_pipe = layer_pipeline(s_##name##_ps, 0, 0, 1)
+    FX(ao, 1); FX(depth_fx, 2);
+    FX(sky_mask, 2); FX(sun_find, 1); FX(shafts, 3);
+#undef FX
     if (!s_aa_pipe || !s_bloom_down_pipe || !s_bloom_blur_pipe ||
-        !s_post_final_pipe || !s_crt_ps)
+        !s_post_final_pipe || !s_crt_ps || !s_ao_pipe || !s_depth_fx_pipe || !s_sky_mask_pipe || !s_sun_find_pipe ||
+        !s_shafts_pipe)
         vgl_log(0, "gpu: a post-processing pass could not be made (%s); the "
                    "picture is shown without it", SDL_GetError());
     s_ready = 1;
@@ -913,7 +941,7 @@ static int create_targets(int scale)
      * the 2D apart from the scene, which is what the layer is, so it uses
      * the layer at 1x too. */
     s_layered = scale > 1 || vgl_cfg.antialias || vgl_cfg.bloom ||
-                vgl_cfg.grade;
+                vgl_cfg.grade || vgl_cfg.ao || vgl_cfg.shafts;
     if (s_layered && !layer_create_targets())
         return 0;
     return s_color[0] && s_color[1] && s_depth && s_native &&
@@ -1331,7 +1359,8 @@ static int recreate_display(void)
         SDL_ReleaseGPUTexture(device(), s_gamma_src);
         s_gamma_src = NULL;
     }
-    if (s_post[0] || s_bloom_tex[0]) {
+    if (s_post[0] || s_bloom_tex[0] || s_ao_tex[0] || s_shaft_tex[0] ||
+        s_sun_tex) {
         SDL_WaitForGPUIdle(device());
         post_release();
     }
@@ -1423,9 +1452,10 @@ int vgl_gpu_open(void *caller_window, int w, int h, int raster_w, int raster_h,
     if (s_scale > 1)
         vgl_log(0, "gpu: 2D layer magnified by %s, 3D textures by %s",
                 vgl_cfg.upscale_2d, vgl_cfg.texmag);
-    vgl_log(0, "gpu: anti-aliasing %s, bloom %d, colour grading %d, crt %d",
-            vgl_cfg.antialias ? "on" : "off", vgl_cfg.bloom, vgl_cfg.grade,
-            vgl_cfg.crt);
+    vgl_log(0, "gpu: anti-aliasing %s, ambient occlusion %d, bloom %d, sun "
+               "shafts %d, colour grading %d, crt %d",
+            vgl_cfg.antialias ? "on" : "off", vgl_cfg.ao,
+            vgl_cfg.bloom, vgl_cfg.shafts, vgl_cfg.grade, vgl_cfg.crt);
     vgl_log(0, "gpu: 3D textures filtered %s",
             vgl_cfg.anisotropy > 1 ? "anisotropically" : "at Glide's own level");
     if (vgl_cfg.anisotropy > 1)
@@ -1835,6 +1865,27 @@ static void build_vertices(float vd[12][4], const float *const v[3],
         tie_compensate(vd, nudge);
 }
 
+void __stdcall vglSunScope(int on)
+{
+    if (on) {
+        s_sun_scope = 1;
+        s_sun_tris = 0;
+        return;
+    }
+    s_sun_scope = 0;
+    if (s_sun_tris && s_rw > 0 && s_rh > 0) {
+        s_sun_u = ((s_sun_box[0] + s_sun_box[2]) * 0.5f - (float)s_rx) / (float)s_rw;
+        s_sun_v = ((s_sun_box[1] + s_sun_box[3]) * 0.5f - (float)s_ry) / (float)s_rh;
+        s_sun_frame = s_frame_index;
+        if (!s_sun_seen) {
+            s_sun_seen = 1;
+            vgl_log(0, "gpu: the game's lens flare places the sun at %.2f, %.2f "
+                       "of the picture; the sun shafts start there",
+                    (double)s_sun_u, (double)s_sun_v);
+        }
+    }
+}
+
 void vgl_gpu_draw_triangle(const float *a, const float *b, const float *c)
 {
     const float *v[3] = { a, b, c };
@@ -1848,6 +1899,22 @@ void vgl_gpu_draw_triangle(const float *a, const float *b, const float *c)
     int need_tex, need_tmu1, is2d;
 
     if (!s_open || !a || !b || !c) return;
+    if (s_sun_scope && s_sun_tris < 2) {
+        int k;
+        for (k = 0; k < 3; k++) {
+            float x = v[k][0];
+            float y = vgl.origin_lower_left ? vgl.h - v[k][1] : v[k][1];
+            if (!s_sun_tris && !k) {
+                s_sun_box[0] = s_sun_box[2] = x;
+                s_sun_box[1] = s_sun_box[3] = y;
+            }
+            if (x < s_sun_box[0]) s_sun_box[0] = x;
+            if (y < s_sun_box[1]) s_sun_box[1] = y;
+            if (x > s_sun_box[2]) s_sun_box[2] = x;
+            if (y > s_sun_box[3]) s_sun_box[3] = y;
+        }
+        s_sun_tris++;
+    }
     vgl.n_tris++;
     area = (b[0] - a[0]) * (c[1] - a[1]) -
            (c[0] - a[0]) * (b[1] - a[1]);
@@ -2102,76 +2169,156 @@ static void grade_params(ps_data_t *ps)
         memcpy(&ps->u[2][j], &k[g][2 + j], 4);
 }
 
+/* A blur both ways of t[0], through t[1], back into t[0]. */
+static void blur2(SDL_GPUTexture **t, unsigned w, unsigned h)
+{
+    ps_data_t b;
+
+    memset(&b, 0, sizeof b);
+    b.u[0][0] = w;
+    b.u[0][1] = h;
+    layer_quadn(t[1], SDL_GPU_LOADOP_DONT_CARE, NULL, s_bloom_blur_pipe, &t[0],
+                1, &b, NULL);
+    b.u[0][2] = 1;
+    layer_quadn(t[0], SDL_GPU_LOADOP_DONT_CARE, NULL, s_bloom_blur_pipe, &t[1],
+                1, &b, NULL);
+}
+
+static void put_f(ps_data_t *ps, int row, int col, float f)
+{
+    memcpy(&ps->u[row][col], &f, 4);
+}
+
 /* The scene, rw x rh from the target's raster rectangle, into pre through
- * whichever of anti-aliasing, bloom and grading are on. 0 when none is
- * (or none can run): the caller copies it as it is. */
+ * whichever of anti-aliasing, ambient occlusion, bloom, sun shafts and
+ * grading are on, in that order. 0 when none is (or none can
+ * run): the caller copies it as it is. */
 static int post_scene(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *pre,
                       int rw, int rh)
 {
+    static const float ao_strength = 0.55f;   /* at most 55% darker */
+    static const float bloom_th[4] = { 1.0f, 0.78f, 0.70f, 0.60f };
+    static const float bloom_k[4] = { 0.0f, 0.45f, 0.8f, 1.3f };
+    static const float shaft_k[3] = { 0.0f, 0.6f, 0.88f };
     int aa = vgl_cfg.antialias && s_aa_pipe;
-    int bloom = vgl_cfg.bloom && s_bloom_down_pipe && s_bloom_blur_pipe &&
-                s_post_final_pipe;
-    int grade = vgl_cfg.grade && s_post_final_pipe;
+    int ao = vgl_cfg.ao && s_ao_pipe && s_depth_fx_pipe && s_bloom_blur_pipe;
+    int bloom = vgl_cfg.bloom && s_bloom_down_pipe && s_bloom_blur_pipe;
+    int shafts = vgl_cfg.shafts && s_sky_mask_pipe && s_sun_find_pipe &&
+                 s_shafts_pipe;
+    int grade = vgl_cfg.grade != 0;
+    int final = (bloom || shafts || grade) && s_post_final_pipe;
+    int depthfx = ao;
+    int passes = aa + depthfx + final, n = 0, ok = 1;
     unsigned bw = (unsigned)(rw + 3) / 4u, bh = (unsigned)(rh + 3) / 4u;
-    SDL_GPUTexture *cur, *src[2];
+    unsigned hw = (unsigned)(rw + 1) / 2u, hh = (unsigned)(rh + 1) / 2u;
+    unsigned ox = (unsigned)(s_rx * s_scale), oy = (unsigned)(s_ry * s_scale);
+    SDL_GPUTexture *cur, *src[3];
     ps_data_t ps;
-    float f;
+    int k;
 
-    if (!s_layered || s_lost || (!aa && !bloom && !grade))
+    if (!s_layered || s_lost || !passes)
         return 0;
-    if (!post_tex(&s_post[0], (unsigned)rw, (unsigned)rh) ||
-        ((aa && (bloom || grade)) &&
-         !post_tex(&s_post[1], (unsigned)rw, (unsigned)rh)) ||
-        (bloom && (!post_tex(&s_bloom_tex[0], bw, bh) ||
-                   !post_tex(&s_bloom_tex[1], bw, bh))))
+    for (k = 0; k < 2 && ok; k++) {
+        ok = post_tex(&s_post[k], (unsigned)rw, (unsigned)rh) != NULL;
+        if (ok && depthfx)
+            ok = post_tex(&s_ao_tex[k], hw, hh) != NULL;
+        if (ok && (bloom || final))
+            ok = post_tex(&s_bloom_tex[k], bw, bh) != NULL;
+        if (ok && (shafts || final))
+            ok = post_tex(&s_shaft_tex[k], bw, bh) != NULL;
+    }
+    if (ok && shafts)
+        ok = post_tex(&s_sun_tex, 1, 1) != NULL;
+    if (!ok)
         return 0;
-    blit(cmd, s_color[0], s_rx * s_scale, s_ry * s_scale, rw, rh,
-         s_post[0], 0, 0, rw, rh, SDL_GPU_LOADOP_DONT_CARE,
-         SDL_GPU_FILTER_NEAREST);
+    blit(cmd, s_color[0], ox, oy, rw, rh, s_post[0], 0, 0, rw, rh,
+         SDL_GPU_LOADOP_DONT_CARE, SDL_GPU_FILTER_NEAREST);
     cur = s_post[0];
+#define NEXT() (++n == passes ? pre : (cur == s_post[0] ? s_post[1] : s_post[0]))
+    if (aa) {
+        SDL_GPUTexture *dst = NEXT();
+        memset(&ps, 0, sizeof ps);
+        ps.u[0][0] = (unsigned)rw;
+        ps.u[0][1] = (unsigned)rh;
+        layer_quadn(dst, SDL_GPU_LOADOP_DONT_CARE, NULL, s_aa_pipe, &cur, 1,
+                    &ps, NULL);
+        cur = dst;
+    }
+    if (depthfx) {
+        SDL_GPUTexture *dst;
+
+        memset(&ps, 0, sizeof ps);
+        ps.u[0][0] = hw; ps.u[0][1] = hh; ps.u[0][2] = ox; ps.u[0][3] = oy;
+        ps.u[1][0] = 2;
+        put_f(&ps, 1, 1, ao_strength);
+        layer_quadn(s_ao_tex[0], SDL_GPU_LOADOP_DONT_CARE, NULL, s_ao_pipe,
+                    &s_depth, 1, &ps, NULL);
+        blur2(s_ao_tex, hw, hh);
+        memset(&ps, 0, sizeof ps);
+        ps.u[0][0] = (unsigned)rw; ps.u[0][1] = (unsigned)rh;
+        ps.u[0][2] = hw; ps.u[0][3] = hh;
+        src[0] = cur;
+        src[1] = s_ao_tex[0];
+        dst = NEXT();
+        layer_quadn(dst, SDL_GPU_LOADOP_DONT_CARE, NULL, s_depth_fx_pipe, src,
+                    2, &ps, NULL);
+        cur = dst;
+    }
+    if (!final)
+        return 1;
+    if (bloom) {
+        memset(&ps, 0, sizeof ps);
+        ps.u[0][0] = (unsigned)rw;
+        ps.u[0][1] = (unsigned)rh;
+        put_f(&ps, 0, 2, bloom_th[vgl_cfg.bloom]);
+        layer_quadn(s_bloom_tex[0], SDL_GPU_LOADOP_DONT_CARE, NULL,
+                    s_bloom_down_pipe, &cur, 1, &ps, NULL);
+        blur2(s_bloom_tex, bw, bh);
+    }
+    if (shafts) {
+        memset(&ps, 0, sizeof ps);
+        ps.u[0][0] = (unsigned)rw; ps.u[0][1] = (unsigned)rh;
+        ps.u[0][2] = ox; ps.u[0][3] = oy;
+        src[0] = cur;
+        src[1] = s_depth;
+        layer_quadn(s_shaft_tex[0], SDL_GPU_LOADOP_DONT_CARE, NULL,
+                    s_sky_mask_pipe, src, 2, &ps, NULL);
+        memset(&ps, 0, sizeof ps);
+        ps.u[0][0] = bw; ps.u[0][1] = bh;
+        ps.u[0][2] = ox; ps.u[0][3] = oy;
+        /* The game's own sun when it drew one lately (it skips the flare
+         * when the sun is hidden: then there is none); else the picture's. */
+        if (s_sun_seen && s_sun_frame + 4 >= s_frame_index) {
+            ps.u[1][3] = 1;
+            put_f(&ps, 1, 0, s_sun_u);
+            put_f(&ps, 1, 1, s_sun_v);
+        } else if (s_sun_seen) {
+            ps.u[1][3] = 2;             /* the game's flare is off: no sun */
+        } else {
+            layer_quadn(s_sun_tex, SDL_GPU_LOADOP_DONT_CARE, NULL,
+                        s_sun_find_pipe, &s_shaft_tex[0], 1, &ps, NULL);
+        }
+        src[0] = s_shaft_tex[0];
+        src[1] = s_sun_tex;
+        src[2] = s_depth;
+        layer_quadn(s_shaft_tex[1], SDL_GPU_LOADOP_DONT_CARE, NULL,
+                    s_shafts_pipe, src, 3, &ps, NULL);
+    }
     memset(&ps, 0, sizeof ps);
     ps.u[0][0] = (unsigned)rw;
     ps.u[0][1] = (unsigned)rh;
-    if (aa) {
-        SDL_GPUTexture *dst = (bloom || grade) ? s_post[1] : pre;
-        layer_quadn(dst, SDL_GPU_LOADOP_DONT_CARE, NULL, s_aa_pipe, &cur, 1,
-                    &ps, NULL);
-        if (dst == pre)
-            return 1;
-        cur = dst;
-    }
-    if (bloom) {
-        static const float threshold[4] = { 1.0f, 0.78f, 0.70f, 0.60f };
-        ps_data_t b;
-
-        memset(&b, 0, sizeof b);
-        b.u[0][0] = (unsigned)rw;
-        b.u[0][1] = (unsigned)rh;
-        memcpy(&b.u[0][2], &threshold[vgl_cfg.bloom], 4);
-        layer_quadn(s_bloom_tex[0], SDL_GPU_LOADOP_DONT_CARE, NULL,
-                    s_bloom_down_pipe, &cur, 1, &b, NULL);
-        b.u[0][0] = bw;
-        b.u[0][1] = bh;
-        b.u[0][2] = 0;
-        layer_quadn(s_bloom_tex[1], SDL_GPU_LOADOP_DONT_CARE, NULL,
-                    s_bloom_blur_pipe, &s_bloom_tex[0], 1, &b, NULL);
-        b.u[0][2] = 1;
-        layer_quadn(s_bloom_tex[0], SDL_GPU_LOADOP_DONT_CARE, NULL,
-                    s_bloom_blur_pipe, &s_bloom_tex[1], 1, &b, NULL);
-    }
-    {
-        static const float amount[4] = { 0.0f, 0.45f, 0.8f, 1.3f };
-        f = bloom ? amount[vgl_cfg.bloom] : 0.0f;
-    }
-    memcpy(&ps.u[0][2], &f, 4);
+    put_f(&ps, 0, 2, bloom ? bloom_k[vgl_cfg.bloom] : 0.0f);
     ps.u[0][3] = bw;
     ps.u[1][2] = bh;
     if (grade)
         grade_params(&ps);
+    put_f(&ps, 1, 3, shafts ? shaft_k[vgl_cfg.shafts] : 0.0f);
     src[0] = cur;
     src[1] = bloom ? s_bloom_tex[0] : cur;
-    layer_quadn(pre, SDL_GPU_LOADOP_DONT_CARE, NULL, s_post_final_pipe, src, 2,
-                &ps, NULL);
+    src[2] = shafts ? s_shaft_tex[1] : cur;
+    layer_quadn(NEXT(), SDL_GPU_LOADOP_DONT_CARE, NULL, s_post_final_pipe, src,
+                3, &ps, NULL);
+#undef NEXT
     return 1;
 }
 

@@ -34,6 +34,8 @@ Texture2D tex0 : register(t0, space2);
 SamplerState smp0 : register(s0, space2);
 Texture2D tex1 : register(t1, space2);
 SamplerState smp1 : register(s1, space2);
+Texture2D tex2 : register(t2, space2);
+SamplerState smp2 : register(s2, space2);
 
 struct MainOut
 {
@@ -601,28 +603,229 @@ float4 bloom_blur_ps(CopyOut i) : SV_Target0
     return float4(sum, 1.0);
 }
 
-/* The scene on its way to the display: tex0 the scene, texel for pixel; tex1
- * the blurred bloom at a quarter of its size, added at pd[0].z (asfloat);
- * then [graphics] colour_grading, pd[1]: contrast, saturation (asfloat),
- * and the tint in pd[2].xyz. pd[0].xy the scene's size, pd[0].w the bloom's
- * width and pd[1].z its height. */
+/* THE DEPTH EFFECTS read the scene's depth target, which holds Glide's
+ * w-buffer word (wdepth_i above) at the render scale: 4 bits of 1/w's
+ * exponent and 12 of its mantissa, inverted. depth_w undoes it to w, the
+ * distance along the view, in the game's own units, which neither effect
+ * needs to know: they compare distances as ratios. */
+float depth_w(float d)
+{
+    uint z = uint(d * 65535.0 + 0.5);
+    if (z >= 65535u)
+        return 1.0e9;
+    uint k = z >> 12;
+    uint mant = 4095u - (z & 4095u);
+    float oow = asfloat(((126u - k) << 23) | (mant << 11));
+    return oow > 0.0 ? 1.0 / oow : 1.0e9;
+}
+
+/* [graphics] ambient_occlusion, at half size: .r how open the pixel is (1
+ * open, less in a crease or corner). tex0 the depth target; pd[0].xy the
+ * half picture's size, pd[0].zw the raster's origin in the depth target at
+ * the render scale; pd[1].x the scale from a half pixel to a depth texel
+ * (2), pd[1].y the strength (asfloat).
+ *
+ * THE OCCLUSION IS A CREASE TEST, NOT A "NEARER" TEST. On any flat surface
+ * 1/w is linear across the screen, so the mean of 1/w at two taps opposite
+ * each other equals the centre's however steeply the surface is seen: Hydro's
+ * water and a cliff face score nothing. Only where the surface folds toward
+ * the viewer -- a corner, a hull meeting the water, the inside of a bend --
+ * is that mean nearer than the centre, and only that darkens.
+ *
+ * AN OBJECT IN FRONT LOOKS LIKE A FOLD to depth alone (a hull over the water
+ * would draw a dark outline round it), and what tells them apart is size:
+ * inside the small radius a real crease moves 1/w by a few percent, an
+ * object in front jumps it. A pair moving it by more than 5% is left out,
+ * and pairs fade out as they near that. */
+float4 ao_ps(CopyOut i) : SV_Target0
+{
+    int2 org = int2(pd[0].zw);
+    float sc = float(pd[1].x);
+    float2 hp = floor(i.pos.xy) + 0.5;
+    int2 dp = org + int2(hp * sc);
+    float w = depth_w(tex0.Load(int3(dp, 0)).r);
+    float strength = asfloat(pd[1].y);
+    float open = 1.0;
+    if (strength > 0.0 && w < 1.0e8) {
+        static const float2 k[6] = {
+            float2(1.0, 0.0), float2(0.5, 0.866), float2(-0.5, 0.866),
+            float2(0.45, 0.26), float2(0.0, 0.52), float2(-0.45, 0.26),
+        };
+        /* A rotation per pixel of a 4x4 tile, blurred away afterwards. */
+        uint2 t = uint2(hp) & 3u;
+        float ang = float(t.x * 4u + t.y) * 0.19635;
+        float2x2 rot = float2x2(cos(ang), -sin(ang), sin(ang), cos(ang));
+        float radius = float(pd[0].y) * 0.02 * sc;
+        float c = 1.0 / w;
+        float occ = 0.0, used = 0.0;
+        [unroll] for (int n = 0; n < 6; n++) {
+            int2 o = int2(mul(rot, k[n]) * radius);
+            float a = 1.0 / depth_w(tex0.Load(int3(dp + o, 0)).r);
+            float b = 1.0 / depth_w(tex0.Load(int3(dp - o, 0)).r);
+            float da = abs(a - c) / c, db = abs(b - c) / c;
+            float trust = saturate((0.05 - max(da, db)) / 0.02);
+            float crease = ((a + b) * 0.5 - c) / c;
+            occ += saturate((crease - 0.0015) * 60.0) * trust;
+            used += 1.0;
+        }
+        open = 1.0 - saturate(occ / max(used, 1.0) * strength);
+    }
+    return float4(open, open, open, 1.0);
+}
+
+float3 tex_bilinear(Texture2D t, float2 q, int2 hi)
+{
+    float2 c = q - 0.5;
+    int2 a = int2(floor(c));
+    float2 f = c - float2(a);
+    float3 t0 = lerp(t.Load(int3(clamp(a, 0, hi), 0)).rgb,
+                     t.Load(int3(clamp(a + int2(1, 0), 0, hi), 0)).rgb, f.x);
+    float3 t1 = lerp(t.Load(int3(clamp(a + int2(0, 1), 0, hi), 0)).rgb,
+                     t.Load(int3(clamp(a + int2(1, 1), 0, hi), 0)).rgb, f.x);
+    return lerp(t0, t1, f.y);
+}
+
+/* The occlusion applied: tex0 the scene, tex1 ao_ps's picture (blurred)
+ * at half size. pd[0].xy the scene's size, pd[0].zw the half's. */
+float4 depth_fx_ps(CopyOut i) : SV_Target0
+{
+    int2 p = int2(i.pos.xy);
+    float4 m = tex0.Load(int3(p, 0));
+    float open = tex_bilinear(tex1, (float2(p) + 0.5) / 2.0,
+                              int2(pd[0].zw) - 1).r;
+    return float4(m.rgb * open, m.a);
+}
+
+/* [graphics] sun_shafts. sky_mask_ps: the bright parts of the sky, at a
+ * quarter size: bright texels where nothing nearer than the far distance
+ * was drawn. tex0 the scene, tex1 the depth target; pd[0].xy the scene's
+ * size, pd[0].zw the raster's origin in the depth target, pd[1].x the
+ * render scale. */
+float4 sky_mask_ps(CopyOut i) : SV_Target0
+{
+    int2 hi = int2(pd[0].xy) - 1;
+    int2 org = int2(pd[0].zw);
+    int2 b = int2(i.pos.xy) * 4;
+    float3 sum = 0.0;
+    [unroll] for (int y = 0; y < 4; y += 2)
+        [unroll] for (int x = 0; x < 4; x += 2) {
+            int2 p = clamp(b + int2(x, y), int2(0, 0), hi);
+            float3 c = tex0.Load(int3(p, 0)).rgb;
+            uint z = uint(tex1.Load(int3(org + p, 0)).r * 65535.0 + 0.5);
+            float l = max(c.r, max(c.g, c.b));
+            float far = saturate(float(int(z) - 0xC000) / 4096.0);
+            sum += c * saturate((l - 0.72) / 0.28) * far;
+        }
+    return float4(sum / 4.0, 1.0);
+}
+
+/* Where the sun is, into one texel: .xy its centre (0..1 of the picture),
+ * .z how clearly there is one. A sun is a small spot far brighter than the
+ * sky around it; a cloud is as bright as its own surroundings, so on a grid
+ * of at most 48 x 27 points of the sky mask each scores its brightness above
+ * the mean of a ring around it, and the centre is weighted by that score to
+ * the fourth power, so the sun outweighs every cloud. tex0 the mask,
+ * pd[0].xy its size. */
+float sky_l(int2 p, int2 hi)
+{
+    float3 c = tex0.Load(int3(clamp(p, int2(0, 0), hi), 0)).rgb;
+    return dot(c, float3(0.333, 0.333, 0.333));
+}
+
+float4 sun_find_ps(CopyOut i) : SV_Target0
+{
+    int2 n = int2(pd[0].xy);
+    int2 hi = n - 1;
+    int2 g = min(n, int2(48, 27));
+    float ring = max(float(n.y) * 0.07, 2.0);
+    float3 acc = 0.0;
+    float best = 0.0;
+    for (int y = 0; y < g.y; y++)
+        for (int x = 0; x < g.x; x++) {
+            int2 p = int2((float2(x, y) + 0.5) * float2(n) / float2(g));
+            float core = sky_l(p, hi);
+            if (core < 0.2)
+                continue;
+            float around = 0.0;
+            [unroll] for (int k = 0; k < 8; k++) {
+                float ang = float(k) * 0.7853982;
+                around += sky_l(p + int2(float2(cos(ang), sin(ang)) * ring), hi);
+            }
+            float score = saturate((core - around / 8.0) * 2.5) * core;
+            float wgt = score * score * score * score;
+            float2 u = (float2(p) + 0.5) / float2(n);
+            acc += float3(u * wgt, wgt);
+            best = max(best, score);
+        }
+    if (acc.z <= 1.0e-6)
+        return float4(0.5, 0.5, 0.0, 1.0);
+    return float4(acc.xy / acc.z, saturate(best * 1.6), 1.0);
+}
+
+/* The shafts: light from the sun, smeared toward it and fading along the
+ * way, so what stands in front of the sun casts them and the clouds
+ * elsewhere do not. The light is the bright sky near the sun and a disc at
+ * the sun itself wherever nothing nearer than the sky was drawn there. tex0
+ * the mask, tex1 the sun's texel, tex2 the depth target; pd[0].xy the
+ * mask's size, pd[0].zw the raster's origin in the depth target (a mask
+ * texel is 4x4 of its texels); pd[1].w 1 when pd[1].xy is the game's own sun (0..1),
+ * 2 when the game drew no sun, 0 to use tex1. */
+float4 shafts_ps(CopyOut i) : SV_Target0
+{
+    int2 hi = int2(pd[0].xy) - 1;
+    float4 sun = tex1.Load(int3(0, 0, 0));
+    if (pd[1].w == 1u)
+        sun = float4(asfloat(pd[1].xy), 1.0, 1.0);
+    else if (pd[1].w == 2u)
+        sun.z = 0.0;
+    if (sun.z <= 0.0)
+        return float4(0.0, 0.0, 0.0, 1.0);
+    float2 size = float2(pd[0].xy);
+    float2 sp = sun.xy * size;
+    float reach = size.y * 0.16, disc = size.y * 0.035;
+    int2 org = int2(pd[0].zw);
+    float2 q = i.pos.xy;
+    float2 step = (sp - q) / 40.0;
+    float3 sum = 0.0;
+    float decay = 1.0;
+    [loop] for (int k = 0; k < 40; k++) {
+        float2 d = (q - sp) / reach;
+        float3 l = tex_bilinear(tex0, q, hi) * exp(-dot(d, d));
+        float2 e = (q - sp) / disc;
+        float r2 = dot(e, e);
+        if (r2 < 4.0) {
+            uint z = uint(tex2.Load(int3(org + int2(q * 4.0), 0)).r * 65535.0 + 0.5);
+            if (z >= 0xC000u)
+                l += float3(1.0, 0.95, 0.85) * exp(-r2);
+        }
+        sum += l * decay;
+        decay *= 0.965;
+        q += step;
+    }
+    return float4(sum / 40.0 * 3.0 * sun.z, 1.0);
+}
+
+/* The scene on its way to the display: tex0 the scene, texel for pixel;
+ * tex1 the blurred bloom and tex2 the shafts, both at a quarter of its size,
+ * screened over it at pd[0].z and pd[1].w (asfloat); then [graphics]
+ * colour_grading, pd[1]: contrast, saturation (asfloat), and the tint in
+ * pd[2].xyz. pd[0].xy the scene's size, pd[0].w the quarter's width and
+ * pd[1].z its height. */
 float4 post_final_ps(CopyOut i) : SV_Target0
 {
     int2 p = int2(i.pos.xy);
     float4 m = tex0.Load(int3(p, 0));
     float3 c = m.rgb;
-    float bloom = asfloat(pd[0].z);
+    float bloom = asfloat(pd[0].z), shafts = asfloat(pd[1].w);
+    int2 qhi = int2(pd[0].w, pd[1].z) - 1;
+    float2 q = (float2(p) + 0.5) / 4.0;
+    /* Screen, not add: a bright pixel glows without clipping flat. */
     if (bloom > 0.0) {
-        int2 bhi = int2(pd[0].w, pd[1].z) - 1;
-        float2 q = (float2(p) + 0.5) / 4.0 - 0.5;
-        int2 a = int2(floor(q));
-        float2 f = q - float2(a);
-        float3 t = lerp(tex1.Load(int3(clamp(a, 0, bhi), 0)).rgb,
-                        tex1.Load(int3(clamp(a + int2(1, 0), 0, bhi), 0)).rgb, f.x);
-        float3 b = lerp(tex1.Load(int3(clamp(a + int2(0, 1), 0, bhi), 0)).rgb,
-                        tex1.Load(int3(clamp(a + int2(1, 1), 0, bhi), 0)).rgb, f.x);
-        /* Screen, not add: a bright pixel glows without clipping flat. */
-        float3 g = saturate(lerp(t, b, f.y) * bloom);
+        float3 g = saturate(tex_bilinear(tex1, q, qhi) * bloom);
+        c = 1.0 - (1.0 - c) * (1.0 - g);
+    }
+    if (shafts > 0.0) {
+        float3 g = saturate(tex_bilinear(tex2, q, qhi) * shafts);
         c = 1.0 - (1.0 - c) * (1.0 - g);
     }
     float contrast = asfloat(pd[1].x), sat = asfloat(pd[1].y);
@@ -682,9 +885,6 @@ float4 bezel_ps(CopyOut i) : SV_Target0
 {
     return tex0.Sample(smp0, i.uv);
 }
-
-Texture2D tex2 : register(t2, space2);
-SamplerState smp2 : register(s2, space2);
 
 /* The magnified layer laid over the target. pd[0].xy is the offset into the
  * magnified pictures, pd[0].z the scale; tex0 is the magnified layer, tex1

@@ -741,6 +741,8 @@ void arctic_mods_redirect(char *path, size_t cap);
 /* glide_bind.c: an HD picture for the texture whose largest level has key
  * (asset_codec.c's tex_hd_key). */
 int  glide_set_hd_texture(uint64_t key, const uint8_t *rgba, int w, int h);
+/* Around the game's own lens-flare draw: its first quad is the sun. */
+void glide_sun_scope(int on);
 void tex_mods_opened(const char *path, HANDLE h, DWORD access);
 BOOL tex_mods_readfile(HANDLE h, void *buf, DWORD n, DWORD *got,
                        OVERLAPPED *ov);
@@ -966,6 +968,8 @@ typedef struct {
     char bloom[8];        /* off | subtle | normal | strong */
     char colour_grading[8]; /* off | vivid | warm | cool */
     char crt[12];         /* off | scanlines | full */
+    int  ambient_occlusion; /* soft shadows in creases and corners */
+    char sun_shafts[8];   /* off | subtle | strong */
     char frame_rate[4];   /* 30 | 60 | 120 | 240: 1, 3 or 7 in-betweens a tick */
     char vsync[8];        /* auto | off: tear-free presentation, or immediate */
     /* Which entry of the GAME'S OWN video-mode table _init3dfx_Init selects.
