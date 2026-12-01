@@ -146,6 +146,45 @@ SETTING("graphics", "material_lighting",
              WARNING_NONE,
              "Surfaces catch the sun: bumps from each texture's own detail and "
              "highlights on bright, shiny parts. Graphics card only."))
+SETTING("graphics", "water_effects",
+        STORE(VCT_STORE_BOOL, water_effects, "false", NULL, 0, 0),
+        SHOW(GROUP_GFX_PICTURE, "Enhanced Water", ST_BOOL, SF_UNSHIPPED,
+             WARNING_NONE,
+             "Clear water over a riverbed of sand and boulders, with "
+             "caustics and sky reflections, and falling water on the "
+             "waterfalls. Hydro Thunder only; graphics card only."))
+SETTING("graphics", "prop_density",
+        STORE(VCT_STORE_UINT, prop_density, "0", NULL, 0, 200),
+        SHOW(GROUP_GFX_PICTURE, "Prop density", ST_UINT,
+             SF_UNSHIPPED | SF_SLIDER | SF_PERCENT, WARNING_NONE,
+             "Palm trees and bushes on the grass, boulders on the sand and "
+             "hanging vines on the rock, all moving in the wind. 0% is none. "
+             "Hydro Thunder only; graphics card only."))
+SETTING("graphics", "water_red",
+        STORE(VCT_STORE_UINT, water_red, "100", NULL, 50, 150),
+        SHOW(GROUP_GFX_PICTURE, "Water red", ST_UINT,
+             SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
+             WARNING_NONE,
+             "Enhanced Water's red, as a share of its own colour."))
+SETTING("graphics", "water_green",
+        STORE(VCT_STORE_UINT, water_green, "100", NULL, 50, 150),
+        SHOW(GROUP_GFX_PICTURE, "Water green", ST_UINT,
+             SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
+             WARNING_NONE,
+             "Enhanced Water's green, as a share of its own colour."))
+SETTING("graphics", "water_blue",
+        STORE(VCT_STORE_UINT, water_blue, "100", NULL, 50, 150),
+        SHOW(GROUP_GFX_PICTURE, "Water blue", ST_UINT,
+             SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
+             WARNING_NONE,
+             "Enhanced Water's blue, as a share of its own colour."))
+SETTING("graphics", "water_clarity",
+        STORE(VCT_STORE_UINT, water_clarity, "100", NULL, 25, 250),
+        SHOW(GROUP_GFX_PICTURE, "Water transparency", ST_UINT,
+             SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
+             WARNING_NONE,
+             "How much of the riverbed Enhanced Water lets through. Higher "
+             "sees deeper and reflects less."))
 SETTING("graphics", "sun_shafts",
         STORE(VCT_STORE_ENUM, sun_shafts, "off", "off|subtle|strong", 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Sun shafts", ST_ENUM, SF_UNSHIPPED, WARNING_NONE,

@@ -167,6 +167,26 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   shown it; from above and behind otherwise), with highlights on bright, shiny parts. It adds to
   the game's baked lighting rather than replacing it. GPU only. **F11** switches it on and off
   during play, to compare; the setting is where it starts.
+- `water_effects` (`true` or `false`, off by default) draws Hydro's water anew, placed in the
+  world from the game's camera, so nothing in it seams or slides with the game's water textures.
+  The surface carries long crossing swells that reflect the sky and the sun; through it, bent as
+  real water bends light, a deep riverbed of sandy dunes with boulders standing out of them (they
+  hide what is behind them and shift against it as you move), under moving caustics, fading
+  into the river's colour the longer you look through the water, so a flat view sees mostly the
+  reflection. The waterfalls become falling streaks of water and foam, in the shape of the
+  game's sheets. It works on the water and waterfall material classes below. GPU only.
+  The launcher calls it **Enhanced Water**. Under Advanced, `water_red`, `water_green` and
+  `water_blue` (50..150%, 100 by default) tint its colour, and `water_clarity` (25..250%, 100
+  by default; "Water transparency") sets how much of the riverbed shows: higher sees deeper and
+  reflects less.
+- `prop_density` (0..200%, 0 by default, which is none; the launcher's **Prop density** slider)
+  stands 3D props on Hydro's ground: palm trees, bushes and ground cover (ferns, broad-leaved
+  plants and grass tufts) on the grass, boulders on the sand and
+  six kinds of hanging, twisting vine on the rock faces (thin ivy, a thick curtain, a leafy cluster, a
+  flowering vine, bare roots and a beard of moss), all moving in a gusting wind. They are placed
+  in the world from the game's camera, each on a grid fixed to the ground, so they stay where they
+  are; the shader builds their shapes, and each kind is one instanced draw. They are lit by the
+  sun, fogged as the game fogs, and hidden behind what stands before them. GPU only.
 - **Material classes** (Hydro): the effects that treat water, waterfalls, grass, sand and rock
   differently need to know which textures are which. The first time Hydro opens `HT.R2` every
   track texture is sorted: `WAT1`/`WATR` by name are water (`WATR_W2n`, the waterfalls' sheets, are waterfall; the other `WATR_W` textures, spray and mist, none);
@@ -591,6 +611,12 @@ trims (§4.3.1).
 | `ambient_occlusion` | `false` | `true` \| `false`; soft shadows where surfaces meet, GPU only (§3.2) |
 | `sun_shafts` | `off` | `off` \| `subtle` \| `strong`; rays from the sun and bright sky, GPU only (§3.2) |
 | `material_lighting` | `false` | `true` \| `false`; bumps and highlights from each texture, lit by the sun, GPU only (§3.2) |
+| `water_effects` | `false` | `true` \| `false`; clear water over a riverbed, and moving waterfalls, Hydro only, GPU only (§3.2) |
+| `prop_density` | `0` | 0..200, %; palm trees, bushes, boulders and vines on Hydro's ground, GPU only (§3.2) |
+| `water_red` | `100` | 50..150, %; Enhanced Water's red (§3.2) |
+| `water_green` | `100` | 50..150, %; Enhanced Water's green (§3.2) |
+| `water_blue` | `100` | 50..150, %; Enhanced Water's blue (§3.2) |
+| `water_clarity` | `100` | 25..250, %; how much of the riverbed shows (§3.2) |
 | `crt` | `off` | `off` \| `scanlines` \| `full`; the whole picture as a tube monitor, GPU only (§3.2) |
 | `anisotropy` | `8` | 1..16; 1 is off. 3D textures seen edge-on, GPU only (§3.2) |
 | `lod_distance` | `100` | 100..500 %: each mesh keeps its detail that much further away; 500 never lowers it. Hydro and Offroad; picture only, never the race |

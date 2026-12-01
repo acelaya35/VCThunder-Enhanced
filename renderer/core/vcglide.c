@@ -366,6 +366,25 @@ void vgl_init(void)
     vgl_cfg.speed_blur     = (int)cfg_num("VCGLIDE_SPEED_BLUR", 0);
     if (vgl_cfg.speed_blur < 0 || vgl_cfg.speed_blur > 3) vgl_cfg.speed_blur = 0;
     vgl_cfg.material       = cfg_num("VCGLIDE_MATERIAL", 0) != 0;
+    vgl_cfg.water          = cfg_num("VCGLIDE_WATER", 0) != 0;
+    vgl_cfg.props          = (int)cfg_num("VCGLIDE_PROPS", 0);
+    if (vgl_cfg.props > 200) vgl_cfg.props = 200;
+    {
+        /* [graphics] water_red, _green, _blue and _clarity, in percent. */
+        char look[48];
+        int k;
+
+        cfg_str("VCGLIDE_WATER_LOOK", look, sizeof look, "100,100,100,100");
+        if (sscanf(look, "%d,%d,%d,%d", &vgl_cfg.water_look[0],
+                   &vgl_cfg.water_look[1], &vgl_cfg.water_look[2],
+                   &vgl_cfg.water_look[3]) != 4)
+            vgl_cfg.water_look[0] = vgl_cfg.water_look[1] =
+                vgl_cfg.water_look[2] = vgl_cfg.water_look[3] = 100;
+        for (k = 0; k < 4; k++) {
+            if (vgl_cfg.water_look[k] < 25) vgl_cfg.water_look[k] = 25;
+            if (vgl_cfg.water_look[k] > 250) vgl_cfg.water_look[k] = 250;
+        }
+    }
     vgl_cfg.crt            = (int)cfg_num("VCGLIDE_CRT", 0);
     if (vgl_cfg.crt < 0 || vgl_cfg.crt > 2) vgl_cfg.crt = 0;
     vgl_cfg.anisotropy     = (int)cfg_num("VCGLIDE_ANISOTROPY", 1);

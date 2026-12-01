@@ -51,6 +51,7 @@ static SDL_GPUDevice *s_dev;
 static SDL_Window *s_window;
 static HWND s_hwnd;
 static SDL_GPUShader *s_main_vs, *s_main_ps;
+static SDL_GPUShader *s_prop_vs, *s_prop_ps;
 static SDL_GPUShader *s_copy_vs, *s_overlay_ps, *s_clear_ps, *s_depth_resolve_ps;
 static SDL_GPUGraphicsPipeline *s_overlay_pipe, *s_clear_pipe, *s_depth_resolve_pipe;
 SDL_GPUTexture *s_white;
@@ -811,6 +812,8 @@ int vgl_gpu_preload(void)
 #define PS SDL_GPU_SHADERSTAGE_FRAGMENT
     s_main_vs = make_shader(DXBC(main_vs), VS, 0, 2);
     s_main_ps = make_shader(DXBC(main_ps), PS, 2, 1);
+    s_prop_vs = make_shader(DXBC(prop_vs), VS, 0, 2);
+    s_prop_ps = make_shader(DXBC(prop_ps), PS, 1, 1);
     s_copy_vs = make_shader(DXBC(copy_vs), VS, 0, 1);
     s_overlay_ps = make_shader(DXBC(overlay_ps), PS, 1, 1);
     s_clear_ps = make_shader(DXBC(clear_ps), PS, 0, 1);
@@ -952,7 +955,10 @@ static int create_targets(int scale)
      * the layer at 1x too. */
     s_layered = scale > 1 || vgl_cfg.antialias || vgl_cfg.bloom ||
                 vgl_cfg.grade || vgl_cfg.ao || vgl_cfg.shafts ||
-                vgl_cfg.speed_blur;
+                vgl_cfg.speed_blur || vgl_cfg.props > 0;
+    /* The props are drawn at the scene's end, so over a HUD in the scene
+     * they would be drawn over it: they keep the 2D apart too. */
+    props_configure(vgl_cfg.props);
     if (s_layered && !layer_create_targets())
         return 0;
     return s_color[0] && s_color[1] && s_depth && s_native &&
@@ -1690,6 +1696,57 @@ static void texture_uniform(ps_data_t *ps, int tmu, int base)
     }
 }
 
+/* [graphics] water_effects: the seconds since the first frame, wrapped
+ * before a float loses its fractions. A draw state carries it, so each
+ * frame starts with fresh ones (prepare_display). */
+/* [graphics] water_effects: the host's read-only view of the game's camera
+ * (Hydro's _Xfm_aStack element 0: 24 floats, the world-to-camera rotation
+ * at 12..20 row by row, the position at 21..23) and its projection scale in
+ * Glide pixels (_Viewport_zscreen). NULL when the title gave none. Read as
+ * each draw state is filled, so as the frame's own camera. */
+static const float *s_cam_src, *s_zscreen_src;
+static float s_w_scale = 1.0f;
+
+/* w_scale: world units per unit of the w the title hands Glide (Hydro's w
+ * is its camera distance times about 5.46). */
+void __stdcall vglCameraSource(const float *cam, const float *zscreen,
+                               float w_scale)
+{
+    s_cam_src = cam;
+    s_zscreen_src = zscreen;
+    s_w_scale = w_scale > 0.0f ? w_scale : 1.0f;
+    vgl_log(0, "water: camera at %p, projection scale at %p, w scale %.4f",
+            (const void *)cam, (const void *)zscreen, (double)s_w_scale);
+}
+
+/* Diagnostic, while the water is being placed: on two frames in each 60,
+ * the camera and the water's corners as drawn (Glide x, y and w). */
+/* The projection's focal length in Glide pixels: the game's own where the
+ * host has shown it, else a guess. */
+static float water_focal(void)
+{
+    float z = s_zscreen_src ? *s_zscreen_src : 0.0f;
+
+    return z > 1.0f && z < 100000.0f ? z : (float)s_rh * 0.9f;
+}
+
+/* [graphics] water_effects: the seconds since the first frame, wrapped
+ * before a float loses its fractions. A draw state carries it, so each
+ * frame starts with fresh ones (prepare_display). */
+static float water_clock(void)
+{
+    static LARGE_INTEGER t0, hz;
+    LARGE_INTEGER now;
+
+    QueryPerformanceCounter(&now);
+    if (!hz.QuadPart) {
+        QueryPerformanceFrequency(&hz);
+        t0 = now;
+    }
+    return (float)fmod((double)(now.QuadPart - t0.QuadPart) /
+                       (double)hz.QuadPart, 3600.0);
+}
+
 static void fill_ps(ps_data_t *ps, int need_tex, int need_tmu1)
 {
     int i;
@@ -1731,10 +1788,10 @@ static void fill_ps(ps_data_t *ps, int need_tex, int need_tmu1)
     /* [graphics] material_lighting: the picture's centre and focal length
      * in target pixels, and the light: toward the game's sun where it has
      * shown one, else from above and behind the camera. */
-    if (vgl_cfg.material && need_tex) {
+    if ((vgl_cfg.material || vgl_cfg.water) && need_tex) {
         float cx = (float)((s_rx * 2 + s_rw) * s_scale) * 0.5f;
         float cy = (float)((s_ry * 2 + s_rh) * s_scale) * 0.5f;
-        float f = (float)(s_rh * s_scale) * 0.9f, lx, ly, lz, n;
+        float f = water_focal() * (float)s_scale, lx, ly, lz, n;
         unsigned behind = 0;
 
         if (s_sun_seen) {
@@ -1767,6 +1824,30 @@ static void fill_ps(ps_data_t *ps, int need_tex, int need_tmu1)
         else
             cls = texture_class(0);
         ps->u[19][0] |= (unsigned)(cls & 7) << 28;
+    }
+    /* pd[20]: .x the seconds the water's motion has run (asfloat); .y bit 0
+     * water effects, bit 1 material lighting. */
+    {
+        float t = water_clock();
+
+        memcpy(&ps->u[20][0], &t, 4);
+        ps->u[20][1] = (vgl_cfg.water ? 1u : 0u) |
+                       (vgl_cfg.material ? 2u : 0u);
+        if (vgl_cfg.water && need_tex && s_cam_src) {
+            int r;
+
+            for (r = 0; r < 3; r++) {
+                memcpy(&ps->u[21 + r][0], s_cam_src + 12 + r * 3, 12);
+                memcpy(&ps->u[21 + r][3], s_cam_src + 21 + r, 4);
+            }
+            memcpy(&ps->u[20][2], &s_w_scale, 4);
+            /* [graphics] water_red, _green, _blue, _clarity: a byte each. */
+            ps->u[20][3] = (unsigned)vgl_cfg.water_look[0] |
+                           (unsigned)vgl_cfg.water_look[1] << 8 |
+                           (unsigned)vgl_cfg.water_look[2] << 16 |
+                           (unsigned)vgl_cfg.water_look[3] << 24;
+            ps->u[20][1] |= 4u;
+        }
     }
     if (s_class_view)
         ps->u[19][0] |= 0x80000000u;
@@ -1983,6 +2064,275 @@ void __stdcall vglSunScope(int on)
     }
 }
 
+/* ---- [graphics] prop_density: the props (gpu_props.c places them) ------- */
+
+/* What the scene's ground was drawn with, for the props drawn after it: its
+ * pixel uniforms (the fog), depth test and buffer. */
+static ps_data_t s_prop_psd;
+static int s_prop_seen, s_prop_depth_func, s_prop_buffer;
+static int s_prop_clip[4];
+static SDL_GPUGraphicsPipeline *s_prop_pipe[8];
+
+/* The palm bark the host hands over (Hydro's own, from the player's
+ * archive): kept until a device can take it, then a texture with its mips,
+ * and a repeating sampler for it. */
+static uint8_t *s_bark_px;
+static int s_bark_w, s_bark_h;
+static SDL_GPUTexture *s_bark_tex;
+static SDL_GPUSampler *s_bark_smp;
+
+void __stdcall vglSetPropTexture(int id, int w, int h, const void *rgba)
+{
+    if (id != 0 || w <= 0 || h <= 0 || w > 1024 || h > 1024 || !rgba)
+        return;
+    free(s_bark_px);
+    s_bark_px = (uint8_t *)malloc((size_t)w * h * 4);
+    if (!s_bark_px)
+        return;
+    memcpy(s_bark_px, rgba, (size_t)w * h * 4);
+    s_bark_w = w;
+    s_bark_h = h;
+    vgl_log(0, "props: palm bark %dx%d", w, h);
+}
+
+static int bark_ready(void)
+{
+    SDL_GPUSamplerCreateInfo si;
+    unsigned levels = 1, l, w, h;
+    uint8_t *cur, *next;
+
+    /* The sampler, bark or not: the shader always has one bound. */
+    if (!s_bark_smp) {
+        memset(&si, 0, sizeof si);
+        si.min_filter = SDL_GPU_FILTER_LINEAR;
+        si.mag_filter = SDL_GPU_FILTER_LINEAR;
+        si.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
+        si.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+        si.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+        si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+        si.max_lod = 16.0f;
+        s_bark_smp = SDL_CreateGPUSampler(device(), &si);
+    }
+    if (s_bark_tex)
+        return 1;
+    if (!s_bark_px || !s_bark_smp)
+        return 0;
+    for (w = (unsigned)s_bark_w, h = (unsigned)s_bark_h; w > 1 || h > 1;
+         w = w > 1 ? w / 2 : 1, h = h > 1 ? h / 2 : 1)
+        levels++;
+    s_bark_tex = make_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                              SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                              (unsigned)s_bark_w, (unsigned)s_bark_h, levels);
+    if (!s_bark_tex)
+        return 0;
+    /* The chain by box filter, each level from the one above. */
+    cur = s_bark_px;
+    w = (unsigned)s_bark_w; h = (unsigned)s_bark_h;
+    for (l = 0; l < levels; l++) {
+        unsigned nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1, x, y, k;
+
+        upload_rgba(s_bark_tex, l, w, h, cur);
+        if (l + 1 == levels)
+            break;
+        next = (uint8_t *)malloc((size_t)nw * nh * 4);
+        if (!next)
+            break;
+        for (y = 0; y < nh; y++)
+            for (x = 0; x < nw; x++)
+                for (k = 0; k < 4; k++) {
+                    unsigned x0 = x * 2, y0 = y * 2;
+                    unsigned x1 = x0 + 1 < w ? x0 + 1 : x0;
+                    unsigned y1 = y0 + 1 < h ? y0 + 1 : y0;
+
+                    next[(y * nw + x) * 4 + k] = (uint8_t)
+                        ((cur[(y0 * w + x0) * 4 + k] + cur[(y0 * w + x1) * 4 + k] +
+                          cur[(y1 * w + x0) * 4 + k] + cur[(y1 * w + x1) * 4 + k] + 2) / 4);
+                }
+        if (cur != s_bark_px)
+            free(cur);
+        cur = next;
+        w = nw; h = nh;
+    }
+    if (cur != s_bark_px)
+        free(cur);
+    return 1;
+}
+
+/* A ground triangle of a prop class, back in the world: gpu_props.c places
+ * its props. */
+static void props_ground_tri(const float *const v[3], int cls)
+{
+    const float *c = s_cam_src;
+    float f = water_focal(), P[3][3], cam[3];
+    float cx = (float)s_rx + (float)s_rw * 0.5f;
+    float cy = (float)s_ry + (float)s_rh * 0.5f;
+    int i, k;
+
+    for (i = 0; i < 3; i++) {
+        float w = v[i][8] > 0.0f ? 1.0f / v[i][8] : 0.0f;
+        float y = vgl.origin_lower_left ? (float)vgl.h - v[i][1] : v[i][1];
+        float cv[3];
+
+        if (w <= 0.0f)
+            return;
+        cv[0] = (v[i][0] - cx) * (w / f) * s_w_scale;
+        cv[1] = -(y - cy) * (w / f) * s_w_scale;
+        cv[2] = w * s_w_scale;
+        for (k = 0; k < 3; k++)
+            P[i][k] = c[21 + k] + cv[0] * c[12 + k] + cv[1] * c[15 + k] +
+                      cv[2] * c[18 + k];
+    }
+    cam[0] = c[21]; cam[1] = c[22]; cam[2] = c[23];
+    if (cls == VGL_MAT_WATER) {
+        props_water(P);
+        return;
+    }
+    props_ground(P, cls, cam);
+    s_prop_psd = s_draw_state.ps;
+    s_prop_depth_func = vgl.depth_func;
+    s_prop_buffer = vgl.draw_buffer;
+    s_prop_clip[0] = vgl.clip_x0; s_prop_clip[1] = vgl.clip_y0;
+    s_prop_clip[2] = vgl.clip_x1; s_prop_clip[3] = vgl.clip_y1;
+    s_prop_seen = 1;
+}
+
+static SDL_GPUGraphicsPipeline *prop_pipeline(int func)
+{
+    SDL_GPUColorTargetDescription color;
+    SDL_GPUGraphicsPipelineCreateInfo ci;
+
+    func &= 7;
+    if (s_prop_pipe[func])
+        return s_prop_pipe[func];
+    if (!s_prop_vs || !s_prop_ps)
+        return NULL;
+    memset(&color, 0, sizeof color);
+    memset(&ci, 0, sizeof ci);
+    color.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    color.blend_state.enable_color_write_mask = true;
+    color.blend_state.color_write_mask = SDL_GPU_COLORCOMPONENT_R |
+        SDL_GPU_COLORCOMPONENT_G | SDL_GPU_COLORCOMPONENT_B;
+    ci.vertex_shader = s_prop_vs; ci.fragment_shader = s_prop_ps;
+    ci.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    ci.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    ci.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    ci.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+    ci.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    ci.depth_stencil_state.compare_op = compare_op(func);
+    ci.depth_stencil_state.enable_depth_test = true;
+    ci.depth_stencil_state.enable_depth_write = true;
+    ci.target_info.color_target_descriptions = &color;
+    ci.target_info.num_color_targets = 1;
+    ci.target_info.has_depth_stencil_target = true;
+    ci.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+    s_prop_pipe[func] = SDL_CreateGPUGraphicsPipeline(device(), &ci);
+    if (!s_prop_pipe[func])
+        gpu_failed(GF_PIPELINE);
+    else
+        vgl_log(0, "gpu: props pipeline (depth test %d) created", func);
+    return s_prop_pipe[func];
+}
+
+/* The frame's props into the scene, after its last draw and before the
+ * buffers swap: one instanced draw per group and per 376 of them. */
+static void props_draw(void)
+{
+    /* Vertices per prop, by draw group: palms, bushes, boulders, vines and
+     * the far palms; and the shader's own group and detail for each. */
+    static const unsigned k_verts[PROP_DRAW_GROUPS] = { 1704, 720, 288, 720,
+                                                        288, 648 };
+    static const float k_shape[PROP_DRAW_GROUPS] = { 0, 1, 2, 3, 4, 0 };
+    static prop_inst_t inst[32768];
+    static float vd[GPU_BATCH_TRIANGLES * 12][4];
+    float surface[4] = { (float)s_iw, (float)s_ih, 0.0f, 0.0f };
+    int counts[PROP_DRAW_GROUPS], n, g, at = 0, i, have_bark;
+    const float *c = s_cam_src;
+    float L[3], lx, ly, lz, ln, f;
+    SDL_GPURenderPass *pass;
+    SDL_GPUGraphicsPipeline *pipe;
+    ps_data_t ps;
+
+    if (!props_on() || !c)
+        return;
+    n = s_prop_seen ? props_collect(c + 21, c + 12, inst, 32768, counts)
+                    : props_collect(c + 21, c + 12, inst, 0, counts);
+    s_prop_seen = 0;
+    if (n <= 0)
+        return;
+    /* Before the pass: the bark's first upload is a copy of its own. */
+    have_bark = bark_ready();
+    pipe = prop_pipeline(s_prop_depth_func);
+    pass = pipe ? draw_pass_for(s_prop_buffer, s_prop_clip[0], s_prop_clip[1],
+                                s_prop_clip[2], s_prop_clip[3]) : NULL;
+    if (!pass)
+        return;
+    SDL_BindGPUGraphicsPipeline(pass, pipe);
+    s_pass_pipe = pipe;
+    {
+        SDL_GPUTextureSamplerBinding tb;
+
+        tb.texture = have_bark ? s_bark_tex : s_white;
+        tb.sampler = s_bark_smp;
+        if (tb.sampler)
+            SDL_BindGPUFragmentSamplers(pass, 0, &tb, 1);
+        s_pass_bind_valid = 0;
+    }
+    /* The sun, as the water has it, into the world. */
+    if (s_sun_seen) {
+        f = water_focal();
+        lx = ((float)s_rx + s_sun_u * (float)s_rw) - ((float)s_rx + (float)s_rw * 0.5f);
+        ly = ((float)s_ry + s_sun_v * (float)s_rh) - ((float)s_ry + (float)s_rh * 0.5f);
+        lx /= f; ly /= f; lz = 1.0f;
+    } else {
+        lx = 0.3f; ly = -0.85f; lz = -0.45f;
+    }
+    for (i = 0; i < 3; i++)
+        L[i] = lx * c[12 + i] - ly * c[15 + i] + lz * c[18 + i];
+    ln = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
+    if (ln > 0.0f) { L[0] /= ln; L[1] /= ln; L[2] /= ln; }
+    if (L[1] < 0.25f) {                 /* a sun low or below: lift it */
+        L[1] = 0.25f;
+        ln = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
+        L[0] /= ln; L[1] /= ln; L[2] /= ln;
+    }
+    ps = s_prop_psd;
+    memcpy(&ps.u[20][0], L, 12);
+    ps.u[20][3] = have_bark ? 1u : 0u;  /* the palm bark is bound */
+    for (i = 0; i < 3; i++)
+        memcpy(&ps.u[21 + i][3], c + 21 + i, 4);
+    SDL_PushGPUFragmentUniformData(s_cmd, 0, &ps, sizeof ps);
+    SDL_PushGPUVertexUniformData(s_cmd, 1, surface, sizeof surface);
+    memset(vd, 0, sizeof vd);
+    for (i = 0; i < 3; i++) {
+        memcpy(vd[i], c + 12 + i * 3, 12);
+        vd[i][3] = c[21 + i];
+    }
+    vd[3][0] = 1.0f / s_w_scale;
+    vd[3][1] = water_focal() * (float)s_scale;
+    vd[3][2] = ((float)s_rx + (float)s_rw * 0.5f) * (float)s_scale;
+    vd[3][3] = ((float)s_ry + (float)s_rh * 0.5f) * (float)s_scale;
+    vd[4][0] = water_clock();
+    vd[4][1] = 1.0f;
+    for (g = 0; g < PROP_DRAW_GROUPS; g++) {
+        int left = counts[g];
+
+        vd[4][2] = k_shape[g];
+        vd[4][3] = g == PROP_PALMS_FAR ? 1.0f : 0.0f;
+        while (left > 0) {
+            int k = left > 376 ? 376 : left;
+
+            for (i = 0; i < k; i++) {
+                memcpy(vd[8 + i * 2], inst[at + i].a, 16);
+                memcpy(vd[8 + i * 2 + 1], inst[at + i].b, 16);
+            }
+            SDL_PushGPUVertexUniformData(s_cmd, 0, vd, sizeof vd);
+            SDL_DrawGPUPrimitives(pass, k_verts[g], (Uint32)k, 0, 0);
+            at += k;
+            left -= k;
+        }
+    }
+}
+
 void vgl_gpu_draw_triangle(const float *a, const float *b, const float *c)
 {
     const float *v[3] = { a, b, c };
@@ -2080,6 +2430,13 @@ void vgl_gpu_draw_triangle(const float *a, const float *b, const float *c)
         scene_draws(vgl.draw_buffer);
     }
     build_vertices(vd, v, ps, s_scale);
+    if (s_cam_src && !is2d && props_on()) {
+        unsigned cls = (ps->u[19][0] >> 28) & 7u;
+
+        if (cls == VGL_MAT_GRASS || cls == VGL_MAT_SAND ||
+            cls == VGL_MAT_ROCK || cls == VGL_MAT_WATER)
+            props_ground_tri(v, (int)cls);
+    }
     /* Compare the batch's key with this fill of the draw state once; when
      * they match, the gen says so for every later triangle of the fill. */
     if (s_batch.triangles && s_batch.ps_gen != s_draw_state.gen &&
@@ -2444,6 +2801,9 @@ static void prepare_display(SDL_GPUCommandBuffer *cmd)
     SDL_GPUTexture *pre = gamma_source();
     int vx0 = s_vx0, vy0 = s_vy0, vx1 = s_vx1, vy1 = s_vy1;
     int rw = s_rw * s_scale, rh = s_rh * s_scale;
+    /* The water's clock moves on with each frame; see water_clock(). */
+    if (vgl_cfg.water)
+        s_draw_state.valid = 0;
     if (vx0 >= vx1 || vy0 >= vy1) {
         vx0 = vy0 = 0; vx1 = s_rw; vy1 = s_rh;
     }
@@ -2706,6 +3066,7 @@ void vgl_gpu_swap(int interval)
     * all draws against the old mapping without submitting them yet. */
     flush_batch();
     run_commit();
+    props_draw();
     end_pass();
     t = s_color[0]; s_color[0] = s_color[1]; s_color[1] = t;
     d = s_dirty[0]; s_dirty[0] = s_dirty[1]; s_dirty[1] = d;

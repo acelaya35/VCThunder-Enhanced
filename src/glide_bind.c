@@ -564,6 +564,16 @@ static void vcglide_configure(void)
     SetEnvironmentVariableA("VCGLIDE_AO", g_cfg.ambient_occlusion ? "1" : "0");
     SetEnvironmentVariableA("VCGLIDE_MATERIAL",
                             g_cfg.material_lighting ? "1" : "0");
+    SetEnvironmentVariableA("VCGLIDE_WATER", g_cfg.water_effects ? "1" : "0");
+    {
+        char wv[48];
+
+        snprintf(wv, sizeof wv, "%u,%u,%u,%u", g_cfg.water_red,
+                 g_cfg.water_green, g_cfg.water_blue, g_cfg.water_clarity);
+        SetEnvironmentVariableA("VCGLIDE_WATER_LOOK", wv);
+        snprintf(wv, sizeof wv, "%u", g_cfg.prop_density);
+        SetEnvironmentVariableA("VCGLIDE_PROPS", wv);
+    }
     SetEnvironmentVariableA("VCGLIDE_SHAFTS",
                             !strcmp(g_cfg.sun_shafts, "subtle") ? "1" :
                             !strcmp(g_cfg.sun_shafts, "strong") ? "2" : "0");
@@ -653,6 +663,31 @@ int glide_set_material_class(uint64_t key, int cls)
         fn = (cls_fn)(void *)GetProcAddress(s_glide, "vglSetMaterialClass@12");
     }
     return fn ? fn((uint32_t)key, (uint32_t)(key >> 32), cls) : 0;
+}
+
+void glide_camera_source(uint32_t cam_va, uint32_t zscreen_va, float w_scale)
+{
+    typedef void (__stdcall *cam_fn)(const float *, const float *, float);
+    cam_fn fn;
+
+    if (!s_glide || !cam_va || !zscreen_va)
+        return;
+    fn = (cam_fn)(void *)GetProcAddress(s_glide, "vglCameraSource@12");
+    if (fn)
+        fn((const float *)(uintptr_t)cam_va,
+           (const float *)(uintptr_t)zscreen_va, w_scale);
+}
+
+void glide_prop_texture(int id, int w, int h, const uint8_t *rgba)
+{
+    typedef void (__stdcall *tex_fn)(int, int, int, const void *);
+    tex_fn fn;
+
+    if (!s_glide)
+        return;
+    fn = (tex_fn)(void *)GetProcAddress(s_glide, "vglSetPropTexture@16");
+    if (fn)
+        fn(id, w, h, rgba);
 }
 
 void glide_speed_blur(int permille)

@@ -218,8 +218,15 @@ static void sort_archive(const char *r2_path)
         }
         /* By the name's group where it says (water, ground); anything else
          * -- buildings, signs, boats on the course, the sky -- is none. */
-        cls = hydro_material_class(e.name, tex_decode(&t, obj, on, rgba)
-                                               ? rgba : NULL, t.w, t.h);
+        {
+            int decoded = tex_decode(&t, obj, on, rgba);
+
+            cls = hydro_material_class(e.name, decoded ? rgba : NULL, t.w,
+                                       t.h);
+            /* The props' palm trees wear the game's own palm bark. */
+            if (decoded && !strcmp(e.name, "MJTPLMT_A10"))
+                glide_prop_texture(0, (int)t.w, (int)t.h, rgba);
+        }
         if (cls < 0)
             cls = MAT_NONE;
         over = override_for(e.name);
@@ -272,6 +279,13 @@ void materials_r2_opened(const char *path)
         return;
     s_done = 1;
     sort_archive(path);
+    /* The water effects' riverbed is placed in the world, so the renderer
+     * reads the camera (_Xfm_aStack's element 0) and the projection scale
+     * (_Viewport_zscreen) as each frame's water is drawn. Hydro's w is
+     * its camera distance times 1/0.183: measured from the water's corners,
+     * which land on themselves frame to frame at that scale (to 0.3 of a
+     * w unit, median, over 5262 corners) and drift at any other. */
+    glide_camera_source(G->xfm_stack, G->viewport_zscreen, 0.183f);
 }
 
 void materials_replaced(const char *name, uint32_t fmt, uint32_t w, uint32_t h,

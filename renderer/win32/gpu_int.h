@@ -28,8 +28,8 @@
 #define GPU_HITCH_LOG_MS     25.0
 
 typedef union {
-    uint32_t u[20][4];
-    float f[20][4];
+    uint32_t u[24][4];
+    float f[24][4];
 } ps_data_t;
 
 /* A 2D batch (`is2d`) carries a second copy of its triangles at native
@@ -159,5 +159,29 @@ void layer_quadn_s(SDL_GPUTexture *dst, SDL_GPULoadOp load,
                    SDL_GPUTexture *depth, SDL_GPUGraphicsPipeline *pipe,
                    SDL_GPUTexture *const *src, unsigned nsrc,
                    const ps_data_t *ps, const float *r, SDL_GPUSampler *smp);
+
+/* ---- the props: gpu_props.c ---------------------------------------------- */
+
+/* Palm trees, bushes, boulders, vines and ground cover: a group each,
+ * drawn by one instanced call; the vines' six kinds are kinds 3..8, the
+ * ground cover's three (fern, broad leaf, grass) 9..11. */
+enum { PROP_PALMS, PROP_BUSHES, PROP_BOULDERS, PROP_VINES, PROP_COVER,
+       PROP_GROUPS };
+#define PROP_KIND_COVER 9
+/* Drawn in one more group than placed: the far palm trees, with less
+ * detail. */
+enum { PROP_PALMS_FAR = PROP_GROUPS, PROP_DRAW_GROUPS };
+
+/* One prop as the shader takes it: a = position in the world and turn,
+ * b = size, kind (its fade in, 0..1, times 0.9 in the fraction), and the
+ * facing's x and z of the ground it stands on. */
+typedef struct { float a[4], b[4]; } prop_inst_t;
+
+void props_configure(int density_pct);
+int  props_on(void);
+void props_ground(const float P[3][3], int cls, const float cam[3]);
+void props_water(const float P[3][3]);
+int  props_collect(const float cam[3], const float rows[9],
+                   prop_inst_t *out, int max, int counts[PROP_DRAW_GROUPS]);
 
 #endif /* VGL_GPU_INT_H */

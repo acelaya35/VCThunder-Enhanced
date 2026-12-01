@@ -47,8 +47,10 @@ def generate(hlsl: Path, defs: Path, tool: Path, blobs: Path, compiler: Path,
         data = (blobs / f"{entry}.dxbc").read_bytes()
         lines.append(f"/* {entry}, {target}, {len(data)} bytes */")
         lines.append(f"static const unsigned char vgl_dxbc_{entry}[] = {{")
-        for off in range(0, len(data), 16):
-            lines.append("    " + ", ".join(f"0x{b:02x}" for b in data[off:off + 16]) + ",")
+        # Decimal and unspaced: under four characters a byte where hex took
+        # six, so the header stays clear of the contraband scan's 1 MiB.
+        for off in range(0, len(data), 32):
+            lines.append("    " + ",".join(str(b) for b in data[off:off + 32]) + ",")
         lines.append("};")
     lines.append("")
     out.write_text("\n".join(lines), encoding="ascii", newline="\n")

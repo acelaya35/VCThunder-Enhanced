@@ -2626,7 +2626,9 @@ static int setting_inert(unsigned index)
         !strcmp(d->key, "bloom") || !strcmp(d->key, "colour_grading") ||
         !strcmp(d->key, "crt") || !strcmp(d->key, "ambient_occlusion") ||
         !strcmp(d->key, "sun_shafts") ||
-        !strcmp(d->key, "material_lighting"))
+        !strcmp(d->key, "material_lighting") ||
+        !strncmp(d->key, "water_", 6) ||
+        !strcmp(d->key, "prop_density"))
         return !_stricmp(renderer, "cpu");
     if (!strcmp(d->key, "texmag") || !strcmp(d->key, "upscale_2d"))
         return !_stricmp(renderer, "cpu") ||

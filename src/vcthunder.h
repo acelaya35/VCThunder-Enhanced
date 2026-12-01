@@ -752,6 +752,8 @@ int  glide_set_material_class(uint64_t key, int cls);
 void glide_speed_blur(int permille);
 /* Around the game's own lens-flare draw: its first quad is the sun. */
 void glide_sun_scope(int on);
+void glide_camera_source(uint32_t cam_va, uint32_t zscreen_va, float w_scale);
+void glide_prop_texture(int id, int w, int h, const uint8_t *rgba);
 void tex_mods_opened(const char *path, HANDLE h, DWORD access);
 BOOL tex_mods_readfile(HANDLE h, void *buf, DWORD n, DWORD *got,
                        OVERLAPPED *ov);
@@ -980,6 +982,10 @@ typedef struct {
     int  ambient_occlusion; /* soft shadows in creases and corners */
     char sun_shafts[8];   /* off | subtle | strong */
     int  material_lighting; /* bumps and highlights from the textures */
+    int  water_effects;     /* clear water, riverbed, moving waterfalls */
+    unsigned water_red, water_green, water_blue; /* its colour, % each   */
+    unsigned water_clarity; /* how much of the bed shows, %             */
+    unsigned prop_density;  /* trees, bushes, boulders, vines: %; 0 none */
     char frame_rate[4];   /* 30 | 60 | 120 | 240: 1, 3 or 7 in-betweens a tick */
     char vsync[8];        /* auto | off: tear-free presentation, or immediate */
     /* Which entry of the GAME'S OWN video-mode table _init3dfx_Init selects.

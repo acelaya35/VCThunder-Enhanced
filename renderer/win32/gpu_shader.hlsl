@@ -27,7 +27,7 @@ cbuffer VSSurface : register(b1, space1)
 
 cbuffer PSData : register(b0, space3)
 {
-    uint4 pd[20];
+    uint4 pd[24];
 };
 
 Texture2D tex0 : register(t0, space2);
@@ -405,6 +405,241 @@ uint3 material_light(uint4 tex, TexResult t0, float2 dxv, float2 dyv,
     return uint3(clamp(col + 0.5, 0.0, 255.0));
 }
 
+/* [graphics] water_effects. pd[20]: .x the water's clock in seconds
+ * (asfloat), .y bit 0 water effects on, bit 1 material lighting on, bit 2
+ * the camera known (pd[21..23]). */
+float w_hash(float2 p)
+{
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+
+float w_noise(float2 p)
+{
+    float2 i = floor(p), f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = w_hash(i), b = w_hash(i + float2(1.0, 0.0));
+    float c = w_hash(i + float2(0.0, 1.0)), d = w_hash(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+/* Cells: the distance to the nearest of one jittered point per cell, and
+ * that point's own random value. */
+float2 w_cells(float2 p)
+{
+    float2 i = floor(p), f = frac(p);
+    float best = 8.0, id = 0.0;
+    [loop] for (int y = -1; y <= 1; y++)
+    [loop] for (int x = -1; x <= 1; x++) {
+        float2 g = float2(x, y);
+        float2 o = float2(w_hash(i + g), w_hash(i + g + 17.0));
+        float d = length(g + o - f);
+        if (d < best) { best = d; id = w_hash(i + g + 31.0); }
+    }
+    return float2(best, id);
+}
+
+/* Light focused by the surface's ripples onto the bed: bright threads. */
+float w_caustic(float2 p, float t)
+{
+    float2 q = p + 0.6 * float2(w_noise(p * 0.7 + t * 0.35),
+                                w_noise(p * 0.7 - t * 0.3 + 7.0));
+    float a = 1.0 - abs(w_noise(q * 1.6 + t * 0.25) * 2.0 - 1.0);
+    float b = 1.0 - abs(w_noise(q * 2.3 - t * 0.2 + 3.0) * 2.0 - 1.0);
+    return pow(saturate(a), 7.0) + 0.6 * pow(saturate(b), 7.0);
+}
+
+/* The water is drawn anew in the world: the game's triangles say only
+ * where it is. pd[21..23]: the camera's rotation, row by row in .xyz (the
+ * world to its space), and its position in the three .w; pd[20].z the world
+ * units per unit of w. A pixel's place in the camera's space is
+ * v = (P.x, -P.y, P.z) times that, for P = ((px - c) w / f, w), and in the
+ * world sum(v[i] * row[i]) + position. World y is up. */
+float3 w_world_ray(float2 px, float oow)
+{
+    float f = asfloat(pd[19].y);
+    float2 c = float2(pd[19].x & 16383u, (pd[19].x >> 14) & 8191u);
+    float w = oow > 0.0 ? 1.0 / oow : 1.0;
+    float3 v = float3((px.x - c.x) * (w / f), -(px.y - c.y) * (w / f), w) *
+               asfloat(pd[20].z);
+    return v.x * asfloat(pd[21].xyz) + v.y * asfloat(pd[22].xyz) +
+           v.z * asfloat(pd[23].xyz);
+}
+
+float3 w_world_dir(float3 d)            /* the camera's space to the world's */
+{
+    float3 v = float3(d.x, -d.y, d.z);
+    return v.x * asfloat(pd[21].xyz) + v.y * asfloat(pd[22].xyz) +
+           v.z * asfloat(pd[23].xyz);
+}
+
+float3 w_camera()
+{
+    return float3(asfloat(pd[21].w), asfloat(pd[22].w), asfloat(pd[23].w));
+}
+
+/* The riverbed as a height field, in world units below the surface: sand
+ * in long dunes, with boulders standing up out of it. .x the depth of the
+ * bed there, .y how much of it is rock, .z the rock's own random value. */
+static const float W_FLOOR = 60.0;     /* the deepest the bed goes         */
+static const float W_RELIEF = 40.0;    /* how far up from it the bed rises */
+
+float3 w_bed_at(float2 q)
+{
+    float dune = 0.65 * w_noise(q / 95.0) + 0.35 * w_noise(q / 33.0 + 3.1);
+    float sand = 0.55 * dune + 0.03 * w_noise(q / 4.0);
+    float2 c = w_cells(q / 20.0);
+    float r = 0.30 + 0.16 * frac(c.y * 13.0);
+    float dd = saturate(1.0 - (c.x / r) * (c.x / r));
+    float dome = c.y > 0.42 ? dd * dd : 0.0;
+    float h = max(sand, sand + 0.35 * dome);
+    return float3(W_FLOOR - W_RELIEF * h, saturate(dome * 4.0), c.y);
+}
+
+float3 w_bed_colour(float2 q, float3 b, float fp)
+{
+    float n = 0.6 * w_noise(q / 13.0) + 0.4 * w_noise(q / 3.0);
+    float detail = saturate(1.6 - fp * 0.7);
+    n = lerp(0.5, n, detail);
+    float3 sand = lerp(float3(0.52, 0.45, 0.31), float3(0.72, 0.64, 0.46), n);
+    float3 rock = lerp(float3(0.28, 0.27, 0.25), float3(0.50, 0.46, 0.40),
+                       frac(b.z * 7.0));
+    rock *= lerp(1.0, 0.8 + 0.4 * w_noise(q / 2.2), detail);
+    return lerp(sand, rock, b.y);
+}
+
+/* The surface's swell: a few long waves across each other, as a slope in
+ * the world's x and z, faded as they get smaller than a pixel (fp: world
+ * units per pixel). */
+float2 w_waves(float2 x, float t, float fp)
+{
+    static const float4 k_w[6] = {      /* direction xy, length, speed */
+        float4(0.80, 0.60, 52.0, 1.3), float4(-0.45, 0.89, 35.0, 1.6),
+        float4(0.20, -0.98, 22.0, 1.9), float4(-0.93, -0.37, 13.5, 2.4),
+        float4(0.62, -0.78, 8.5, 3.0), float4(0.99, 0.12, 5.2, 3.7),
+    };
+    float2 g = 0.0;
+    [unroll] for (int j = 0; j < 6; j++) {
+        float k = 6.2831853 / k_w[j].z;
+        float a = 0.045 * k_w[j].z * saturate(k_w[j].z / (fp * 6.0) - 0.5);
+        float ph = dot(k_w[j].xy, x) * k + t * k_w[j].w;
+        g += k_w[j].xy * (a * k * cos(ph));
+    }
+    return g;
+}
+
+/* Water: what the surface reflects (the sky, and the sun), and what it
+ * lets through, down to the bed; tex is the game's water, kept only as the
+ * river's colour, from the coarsest of its levels. */
+uint3 water_clear(uint4 tex, TexResult t, float2 px, float oow, float time)
+{
+    if (!(asfloat(pd[19].y) > 0.0) || (pd[20].y & 4u) == 0)
+        return tex.rgb;
+    float3 rel = w_world_ray(px, oow);
+    float3 W = rel + w_camera();
+    float3 D = normalize(rel);
+    float fpw = max(length(ddx(W)), length(ddy(W)));
+    float2 g = w_waves(W.xz, time, fpw);
+    float3 n = normalize(float3(-g.x, 1.0, -g.y));
+    if (dot(n, D) > 0.0)
+        n = normalize(float3(0.0, 1.0, 0.0) + n * 0.2);
+    float cosv = saturate(-dot(D, n));
+    /* The river's own colour: the game's water texture, far down its chain
+     * so neither its seams nor its motion show. */
+    float3 river = tex0.SampleLevel(smp0, t.uv, t.mip + 5.0).rgb;
+    river = lerp(float3(0.10, 0.30, 0.34), river, 0.5);
+    /* What it reflects: a sky from the horizon up, and the sun. */
+    float3 R = reflect(D, n);
+    float3 sky = lerp(float3(0.78, 0.86, 0.93), float3(0.30, 0.52, 0.86),
+                      saturate(R.y * 1.6));
+    float2 lxy = asfloat(pd[19].zw);
+    float3 Lv = float3(lxy, sqrt(saturate(1.0 - dot(lxy, lxy))) *
+                            ((pd[19].x & 0x08000000u) != 0 ? -1.0 : 1.0));
+    float3 L = normalize(w_world_dir(Lv));
+    if (L.y < 0.1) L = normalize(float3(L.x, 0.1, L.z));
+    float spec = pow(saturate(dot(R, L)), 90.0) * 1.52 +
+                 pow(saturate(dot(R, L)), 20.0) * 0.114;
+    float3 refl = sky + spec * float3(1.0, 0.95, 0.85);
+    /* Down through it: bent at the surface, marched into the bed. */
+    float3 T = refract(D, n, 1.0 / 1.33);
+    float down = max(-T.y, 0.08);
+    float2 step_q = T.xz / down;
+    float d0 = W_FLOOR - W_RELIEF, d1 = W_FLOOR;
+    float lo = d0, hi = d1, d = d0;
+    float3 b = 0.0, bh = 0.0;
+    bool hit = false;
+    [loop] for (int k = 0; k <= 37; k++) {
+        if (k <= 32 && hit)
+            k = 33;
+        d = k <= 32 ? d0 + (d1 - d0) * (float(k) / 32.0) : 0.5 * (lo + hi);
+        b = w_bed_at(W.xz + step_q * d);
+        bool in_bed = b.x <= d;
+        if (k <= 32) {
+            if (in_bed) { hit = true; hi = d; bh = b; }
+            else lo = d;
+        } else if (in_bed) { hi = d; bh = b; }
+        else lo = d;
+    }
+    if (hit) { d = hi; b = bh; } else d = d1;
+    float2 q = W.xz + step_q * d;
+    float2 qx = ddx(q), qy = ddy(q);
+    float fp = max(length(qx), length(qy));
+    /* The bed's slope, for its own light from above. */
+    float hdx = ddx(b.x), hdy = ddy(b.x);
+    float qd = qx.x * qy.y - qx.y * qy.x;
+    float hx = 0.0, hy = 0.0;
+    if (abs(qd) > 1.0e-6) {
+        hx = (hdx * qy.y - hdy * qx.y) / qd;
+        hy = (hdy * qx.x - hdx * qy.x) / qd;
+    }
+    float3 bn = normalize(float3(hx, 1.0, hy));
+    float lit = 0.4 + 0.8 * saturate(dot(bn, L));
+    float3 bed = w_bed_colour(q, b, fp) * lit * float3(1.0, 1.0, 1.1);
+    float cst = lerp(0.5, w_caustic(q / 9.5, time), saturate(1.6 - fp * 0.8));
+    bed *= 0.75 + 1.1 * cst * saturate(1.2 - d / W_FLOOR * 0.6);
+    float path = d / down;
+    /* [graphics] water_clarity (pd[20].w's top byte, percent). */
+    float clarity = float(pd[20].w >> 24) / 100.0;
+    float3 tr = exp(-path * float3(0.0104, 0.0041, 0.0028) / clarity);
+    float3 under = bed * tr + river * (1.0 - tr);
+    /* Schlick's Fresnel for water. */
+    float F = (0.02 + 0.98 * pow(1.0 - cosv, 5.0)) * 0.78 *
+              min(1.0, rsqrt(clarity));
+    float3 col = lerp(under, refl, F) * float3(0.97, 0.99, 1.03);
+    /* A little more vivid, toward the blue. */
+    float lum = dot(col, float3(0.299, 0.587, 0.114));
+    col = lerp(float3(lum, lum, lum), col, 1.07) * float3(0.97, 0.945, 1.092);
+    /* [graphics] water_red, _green, _blue: pd[20].w's low bytes, percent. */
+    col *= float3(pd[20].w & 255u, (pd[20].w >> 8) & 255u,
+                  (pd[20].w >> 16) & 255u) / 100.0;
+    return uint3(clamp(col * 255.0 + 0.5, 0.0, 255.0));
+}
+
+/* A waterfall: streaks falling down the world's up, across the sheet's own
+ * width, whiter where they gather; the game's sheet keeps only its shape
+ * (its alpha). */
+uint4 water_fall(uint4 tex, float2 px, float oow, float time)
+{
+    if (!(asfloat(pd[19].y) > 0.0) || (pd[20].y & 4u) == 0)
+        return tex;
+    float3 W = w_world_ray(px, oow) + w_camera();
+    float3 Ng = cross(ddx(W), ddy(W));
+    float3 across = cross(float3(0.0, 1.0, 0.0), Ng);
+    float al = length(across);
+    across = al > 0.0 ? across / al : float3(1.0, 0.0, 0.0);
+    float u = dot(W, across);
+    float vy = W.y + time * 45.0;
+    float s1 = w_noise(float2(u / 1.1, vy / 14.0));
+    float s2 = w_noise(float2(u / 0.5 + 11.0, vy / 6.5));
+    float streak = 0.6 * s1 + 0.4 * s2;
+    float foam = smoothstep(0.45, 0.8, streak);
+    float3 c = lerp(float3(0.62, 0.74, 0.82), float3(0.97, 0.99, 1.0), foam);
+    float a = float(tex.a) / 255.0 * saturate(0.55 + 0.7 * streak);
+    return uint4(uint3(clamp(c * 255.0 + 0.5, 0.0, 255.0)),
+                 uint(clamp(a * 255.0 + 0.5, 0.0, 255.0)));
+}
+
 MainPSOut main_ps(MainOut i)
 {
     MainPSOut o;
@@ -489,8 +724,20 @@ MainPSOut main_ps(MainOut i)
          * a height, lit by the sun. Applied as a difference from the flat
          * surface's lighting, so the game's baked light stays as it was
          * on average and only the bumps and a highlight are added. */
-        if (asfloat(pd[19].y) > 0.0 && !flat)
+        uint wcl = (pd[19].x >> 28) & 7u;
+        if ((pd[20].y & 2u) != 0 && !flat &&
+            ((pd[20].y & 1u) == 0 || (wcl != 1u && wcl != 2u)))
             tex.rgb = material_light(tex, t0, dxv, dyv, i.pos.xy, i.oow);
+        /* [graphics] water_effects: the water made clear, and the
+         * waterfalls' sheets set moving. A sheet drawn from unit 1 (unit
+         * 0 only passing it on) is measured in unit 1's coordinates. */
+        if ((pd[20].y & 1u) != 0 && !flat) {
+            float time = asfloat(pd[20].x);
+            if (wcl == 1u)
+                tex.rgb = water_clear(tex, t0, i.pos.xy, i.oow, time);
+            else if (wcl == 2u)
+                tex = water_fall(tex, i.pos.xy, i.oow, time);
+        }
         /* F10: each class its own tint, over the texture's brightness. */
         if ((pd[19].x & 0x80000000u) != 0 && !flat) {
             static const float3 tint[8] = {
@@ -1306,5 +1553,384 @@ ClearOut clear_ps(CopyOut i)
     o.color = float4(float((c >> 16) & 255), float((c >> 8) & 255),
                      float(c & 255), 255.0) / 255.0;
     o.depth = float(pd[0].y & 65535) / 65535.0;
+    return o;
+}
+
+/* ---- [graphics] prop_density: the props ----------------------------------
+ * Palm trees, bushes, boulders and six kinds of hanging vine, each made
+ * here from the vertex's number alone, so no mesh is stored: a prop is a
+ * set of grids of quads (six vertices each) laid over its own parametric
+ * shape. One instanced draw per group; vd holds the camera and the
+ * instances (gpu.c): vd[0..2] the camera's rows (world to camera) and its
+ * position in .w, vd[3] (w per world unit, the focal length and the
+ * picture's centre in target pixels), vd[4] (clock, wind, group), vd[5] the
+ * sun in the world, and from vd[8] two float4 per prop (gpu_int.h). */
+
+struct PropOut
+{
+    float4 pos  : SV_Position;
+    float3 n    : TEXCOORD0;
+    float3 col  : TEXCOORD1;
+    float  w    : TEXCOORD2;
+    float3 wpos : TEXCOORD3;
+    float3 tuv  : TEXCOORD4;            /* the surface's own u, v, material */
+    nointerpolation float fade : TEXCOORD5;
+};
+
+/* mat: 0 plain, 1 bark, 2 leaf, 3 rib */
+struct PropVert { float3 p; float3 n; float3 col; float flex; float3 tuv; };
+
+float2 prop_corner(uint c)
+{
+    /* Two triangles: (0,0) (1,0) (1,1), (0,0) (1,1) (0,1). */
+    return c == 0 ? float2(0, 0) : c == 1 ? float2(1, 0) : c == 2 ? float2(1, 1)
+         : c == 3 ? float2(0, 0) : c == 4 ? float2(1, 1) : float2(0, 1);
+}
+
+float prop_rand(float seed, float k) { return w_hash(float2(seed * 17.13 + k, k * 3.7 + 1.1)); }
+
+/* A palm tree, about 22 units tall before its size. Near (lod 0): a
+ * leaning trunk of 8 sides by 16 swollen rings (128 quads), four coconuts
+ * (48) and nine fronds folded along their rib, 2 by 6 (108): 284 quads.
+ * Far (lod 1): 6 by 6 rings and the fronds 2 by 4 (108). */
+PropVert prop_palm(uint q, float2 uv, float seed, uint lod)
+{
+    PropVert o;
+    float H = 22.0, lean = 0.18 + 0.25 * prop_rand(seed, 1.0);
+    uint sides = lod == 0 ? 8u : 6u, rings = lod == 0 ? 16u : 6u;
+    uint ntrunk = sides * rings;
+    o.tuv = 0.0;
+    if (q < ntrunk) {
+        float a = (float(q % sides) + uv.x) / float(sides) * 6.2831853;
+        float t = (float(q / sides) + uv.y) / float(rings);
+        float swell = lod == 0 ? 1.0 + 0.08 * pow(1.0 - abs(frac(t * 16.0) * 2.0 - 1.0), 3.0) : 1.0;
+        float r = 0.62 * (1.0 - 0.38 * t) * (1.0 + 0.25 * saturate(0.15 - t) / 0.15) * swell;
+        float3 c = float3(lean * H * t * t, H * t, 0.0);
+        o.n = float3(cos(a), 0.15, sin(a));
+        o.p = c + float3(cos(a) * r, 0.0, sin(a) * r);
+        o.col = float3(0.42, 0.33, 0.22);
+        o.flex = t * t;
+        o.tuv = float3(a / 6.2831853, t * 16.0, 1.0);
+        return o;
+    }
+    q -= ntrunk;
+    float3 top = float3(lean * H, H, 0.0);
+    if (lod == 0 && q < 48) {
+        uint k = q / 12, qq = q % 12;
+        float th = (float(qq / 4) + uv.y) / 3.0 * 3.14159;
+        float ph = (float(qq % 4) + uv.x) / 4.0 * 6.2831853;
+        float ang = float(k) * 1.5708 + seed;
+        float3 cen = top + float3(cos(ang) * 0.75, -0.75, sin(ang) * 0.75);
+        float3 sn = float3(sin(th) * cos(ph), cos(th), sin(th) * sin(ph));
+        o.p = cen + sn * 0.5;
+        o.n = sn;
+        o.col = lerp(float3(0.30, 0.34, 0.12), float3(0.38, 0.26, 0.12), prop_rand(seed, float(k) + 40.0));
+        o.flex = 1.0;
+        return o;
+    }
+    if (lod == 0)
+        q -= 48;
+    uint nf = 9u, per = lod == 0 ? 12u : 8u, fsegs = lod == 0 ? 6u : 4u;
+    uint k = q / per, rem = q % per;
+    float phi = (float(k) + 0.35 * prop_rand(seed, float(k) + 2.0)) / float(nf) * 6.2831853;
+    float L = 8.5 + 2.0 * prop_rand(seed, float(k) + 5.0);
+    float droop = 0.85 + 0.3 * prop_rand(seed, float(k) + 11.0);
+    float3 dir = float3(cos(phi), 0.0, sin(phi)), side_d = float3(-sin(phi), 0.0, cos(phi));
+    float3 leafc = lerp(float3(0.15, 0.40, 0.10), float3(0.22, 0.46, 0.12), prop_rand(seed, float(k) + 9.0));
+    {
+        uint side = rem / fsegs, seg = rem % fsegs;
+        float s = (float(seg) + uv.y) / float(fsegs);
+        float wid = 1.4 * pow(sin(3.14159 * saturate(s * 0.9 + 0.05)), 0.7) * (1.0 - 0.35 * s);
+        float across = uv.x * (side == 0 ? -1.0 : 1.0);
+        float3 rib = top + dir * (L * s) + float3(0.0, L * (0.38 * s - 0.95 * droop * s * s), 0.0);
+        o.p = rib + side_d * (wid * across) - float3(0.0, wid * abs(across) * 0.45, 0.0);
+        o.n = normalize(float3(0.0, 1.0, 0.0) + side_d * (across * 0.6) - dir * 0.3);
+        o.col = lerp(leafc, float3(0.42, 0.50, 0.16), s * s);
+        o.flex = 1.0 + s * 0.5;
+        o.tuv = float3(abs(across), s, 2.0);
+        return o;
+    }
+}
+
+/* A bush: three lumpy blobs of 8 by 5 quads each (120). */
+PropVert prop_bush(uint q, float2 uv, float seed)
+{
+    PropVert o;
+    o.tuv = 0.0;
+    uint b = q / 40, qq = q % 40;
+    float th = (float(qq / 8) + uv.y) / 5.0 * 3.14159;
+    float ph = (float(qq % 8) + uv.x) / 8.0 * 6.2831853;
+    float3 cen = b == 0 ? float3(0.0, 1.5, 0.0) : b == 1 ? float3(1.5, 1.1, 0.6)
+                                                       : float3(-1.3, 1.0, -0.8);
+    float rad = (b == 0 ? 2.0 : 1.5) * (0.85 + 0.3 * prop_rand(seed, float(b)));
+    float3 sn = float3(sin(th) * cos(ph), cos(th), sin(th) * sin(ph));
+    float lump = 1.0 + 0.16 * sin(ph * 3.0 + th * 4.0 + seed * 9.0) +
+                 0.1 * sin(ph * 7.0 - th * 5.0 + seed * 3.0);
+    o.p = cen + sn * rad * lump * float3(1.0, 0.8, 1.0);
+    o.n = sn;
+    o.col = lerp(float3(0.10, 0.27, 0.08), float3(0.22, 0.40, 0.12),
+                 prop_rand(seed, float(b) + 4.0)) * (0.8 + 0.25 * saturate(sn.y + 0.5));
+    o.flex = saturate(o.p.y / 3.5);
+    return o;
+}
+
+/* A boulder: a sphere of 8 by 6 quads (48), flattened, knocked about and
+ * sunk a little into the sand. */
+PropVert prop_boulder(uint q, float2 uv, float seed)
+{
+    PropVert o;
+    o.tuv = 0.0;
+    float th = (float(q / 8) + uv.y) / 6.0 * 3.14159;
+    float ph = (float(q % 8) + uv.x) / 8.0 * 6.2831853;
+    float3 sn = float3(sin(th) * cos(ph), cos(th), sin(th) * sin(ph));
+    float lump = 1.0 + 0.22 * sin(ph * 2.0 + seed * 11.0) * sin(th * 3.0 + seed * 5.0) +
+                 0.1 * sin(ph * 5.0 + th * 2.0 + seed * 7.0);
+    float r = 2.6 * lump;
+    o.p = sn * r * float3(1.2, 0.72, 1.0) + float3(0.0, 0.9, 0.0);
+    o.n = normalize(sn * float3(0.8, 1.4, 1.0));
+    float g = 0.85 + 0.3 * prop_rand(seed, 2.0);
+    o.col = lerp(float3(0.42, 0.40, 0.37), float3(0.50, 0.44, 0.35),
+                 prop_rand(seed, 3.0)) * g;
+    o.flex = 0.0;
+    return o;
+}
+
+/* Vines hanging down a rock face from where they grow: up to six strands
+ * of 10 segments, each a narrow ribbon with a leaf at each segment (120
+ * quads). x along the face, y up, z out of it. Six kinds: thin ivy, a
+ * thick curtain, a leafy cluster, a flowering vine, bare roots and a beard
+ * of moss. */
+PropVert prop_vine(uint q, float2 uv, float seed, uint kind)
+{
+    static const float4 k_v[6] = {      /* strands, length, width, leaf */
+        float4(3, 10.0, 0.14, 0.55), float4(6, 14.0, 0.26, 0.75),
+        float4(4, 6.0, 0.16, 1.05), float4(4, 9.0, 0.13, 0.65),
+        float4(5, 12.0, 0.18, 0.0), float4(6, 4.5, 0.10, 0.30),
+    };
+    static const float3 k_c[6] = {
+        float3(0.16, 0.36, 0.10), float3(0.10, 0.27, 0.08),
+        float3(0.24, 0.48, 0.12), float3(0.15, 0.38, 0.10),
+        float3(0.33, 0.24, 0.15), float3(0.42, 0.46, 0.16),
+    };
+    PropVert o;
+    o.tuv = 0.0;
+    float4 v = k_v[kind];
+    uint j = q / 20, qq = q % 20, part = qq / 10, seg = qq % 10;
+    if (float(j) >= v.x || (part == 1 && v.w <= 0.0)) {
+        o.p = 0.0; o.n = float3(0, 0, 1); o.col = 0.0; o.flex = 0.0;
+        return o;
+    }
+    float len = v.y * (0.6 + 0.5 * prop_rand(seed, float(j)));
+    float x0 = (float(j) - (v.x - 1.0) * 0.5) * 0.85 + 0.3 * (prop_rand(seed, float(j) + 7.0) - 0.5);
+    float s = part == 0 ? (float(seg) + uv.y) / 10.0 : (float(seg) + 0.5) / 10.0;
+    /* Each strand twists round as it hangs: a helix about its line, and
+     * its stem turning with it. */
+    float turns = 1.2 + 1.6 * prop_rand(seed, float(j) + 13.0);
+    float tw = s * turns * 6.2831853 + float(j) * 1.7;
+    float hr = 0.28 + 0.12 * prop_rand(seed, float(j) + 17.0);
+    float3 c = float3(x0 + hr * cos(tw) + 0.2 * sin(s * 5.0 + float(j) * 2.0),
+                      -len * s, 0.4 + hr * sin(tw) + 0.15 * sin(s * 3.0 + float(j)));
+    float3 col = k_c[kind] * (0.85 + 0.3 * prop_rand(seed, float(j) + 3.0));
+    if (part == 0) {
+        /* A stem, tapering, turned to the view a little either way. */
+        float3 across = float3(cos(tw * 1.5), 0.0, sin(tw * 1.5));
+        o.p = c + across * ((uv.x - 0.5) * v.z * (1.0 - 0.6 * s));
+        o.n = float3(0.0, 0.0, 1.0);
+        o.col = kind == 4 ? col : col * 0.8;
+    } else {
+        float sz = v.w * 0.75 * (0.6 + 0.6 * prop_rand(seed, float(q)));
+        float tilt = (prop_rand(seed, float(q) + 1.0) - 0.5) * 1.6;
+        float2 d = float2(uv.x - 0.5, uv.y - 0.5) * sz;
+        o.p = c + float3(d.x * cos(tilt) - d.y * sin(tilt),
+                         d.x * sin(tilt) + d.y * cos(tilt), 0.12);
+        o.n = normalize(float3(0.0, 0.3, 1.0));
+        o.col = col;
+        o.tuv = float3(uv.x, uv.y, 4.0);
+        /* The flowering kind: every third leaf a red or yellow flower. */
+        if (kind == 3 && (seg % 3) == 1)
+            o.col = prop_rand(seed, float(j)) > 0.5 ? float3(0.85, 0.16, 0.12)
+                                                    : float3(0.95, 0.78, 0.18);
+    }
+    o.flex = s;
+    return o;
+}
+
+/* Ground cover, about 2 units across before its size, 48 quads: a fern
+ * (seven arching fronds cut into leaflets), a broad-leaved plant (five big
+ * leaves on stems) or a tuft of grass (eight blades), each blade or frond
+ * 6 segments of 1 quad. */
+PropVert prop_cover(uint q, float2 uv, float seed, uint kind)
+{
+    PropVert o;
+    o.tuv = 0.0;
+    uint nb = kind == 0 ? 7u : kind == 1 ? 5u : 8u;
+    uint b = q / 6, seg = q % 6;
+    if (b >= nb) {
+        o.p = 0.0; o.n = float3(0, 1, 0); o.col = 0.0; o.flex = 0.0;
+        return o;
+    }
+    float phi = (float(b) + 0.4 * prop_rand(seed, float(b))) / float(nb) * 6.2831853;
+    float3 dir = float3(cos(phi), 0.0, sin(phi)), side = float3(-sin(phi), 0.0, cos(phi));
+    float s = (float(seg) + uv.y) / 6.0;
+    float L, rise, fall, wid;
+    float3 col;
+    if (kind == 0) {            /* fern */
+        L = 2.6; rise = 1.1; fall = 1.4; wid = 0.55 * (1.0 - 0.75 * s);
+        col = float3(0.16, 0.38, 0.10);
+    } else if (kind == 1) {     /* broad leaf: a bare stem, then the leaf */
+        L = 2.2; rise = 1.6; fall = 1.1;
+        wid = s < 0.35 ? 0.06 : 0.75 * sin(3.14159 * saturate((s - 0.35) / 0.65));
+        col = s < 0.35 ? float3(0.20, 0.30, 0.10) : float3(0.12, 0.34, 0.09);
+    } else {                    /* grass: nearly upright blades */
+        L = 0.6; rise = 2.2; fall = 0.5; wid = 0.12 * (1.0 - s);
+        col = float3(0.24, 0.42, 0.13);
+    }
+    float len = 0.75 + 0.5 * prop_rand(seed, float(b) + 3.0);
+    float3 spine = dir * (L * len * s) + float3(0.0, len * (rise * s - fall * s * s), 0.0);
+    o.p = spine + side * ((uv.x - 0.5) * wid * 2.0);
+    o.n = normalize(float3(0.0, 1.0, 0.0) - dir * 0.3);
+    o.col = col * (0.85 + 0.3 * prop_rand(seed, float(b) + 7.0)) * (0.8 + 0.3 * s);
+    o.flex = saturate(o.p.y / 1.5) * 1.2;
+    /* The fern's fronds are cut into leaflets, the broad leaf to an oval. */
+    if (kind == 0)
+        o.tuv = float3(uv.x, s, 5.0);
+    else if (kind == 1 && s >= 0.35)
+        o.tuv = float3(uv.x, (s - 0.35) / 0.65, 4.0);
+    return o;
+}
+
+PropOut prop_vs(uint id : SV_VertexID, uint inst : SV_InstanceID)
+{
+    PropOut o;
+    float4 ia = vd[8 + inst * 2], ib = vd[8 + inst * 2 + 1];
+    uint group = uint(vd[4].z);
+    uint q = id / 6;
+    float2 uv = prop_corner(id % 6);
+    float seed = frac(ia.w * 0.159155) * 61.0 + 1.0;
+    /* The kind, with its fade (0..1, as a dissolve) in the fraction. */
+    uint kind = uint(floor(ib.y));
+    float fade = saturate(frac(ib.y) / 0.9);
+    PropVert v;
+    if (group == 0) v = prop_palm(q, uv, seed, uint(vd[4].w));
+    else if (group == 1) v = prop_bush(q, uv, seed);
+    else if (group == 2) v = prop_boulder(q, uv, seed);
+    else if (group == 3) v = prop_vine(q, uv, seed, min(kind - 3u, 5u));
+    else v = prop_cover(q, uv, seed, min(kind - 9u, 2u));
+    float3 wp, wn;
+    if (group == 3) {
+        /* Onto the face: z out along its facing, x along it, y up. */
+        float3 out_d = normalize(float3(ib.z, 0.0, ib.w) + float3(1e-4, 0.0, 0.0));
+        float3 along = float3(-out_d.z, 0.0, out_d.x);
+        wp = along * v.p.x + float3(0.0, v.p.y, 0.0) + out_d * v.p.z;
+        wn = along * v.n.x + float3(0.0, v.n.y, 0.0) + out_d * v.n.z;
+        wp *= ib.x;
+    } else {
+        float cy = cos(ia.w), sy = sin(ia.w);
+        wp = float3(v.p.x * cy - v.p.z * sy, v.p.y, v.p.x * sy + v.p.z * cy) * ib.x;
+        wn = float3(v.n.x * cy - v.n.z * sy, v.n.y, v.n.x * sy + v.n.z * cy);
+    }
+    /* The wind: a steady lean with gusts, from one quarter, more where the
+     * prop bends (flex), and a flutter of its own for leaves. */
+    float t = vd[4].x, phase = dot(ia.xz, float2(0.013, 0.017)) + seed;
+    float gust = 0.55 + 0.45 * sin(t * 0.9 + phase) + 0.25 * sin(t * 2.3 + phase * 1.7);
+    float amp = group == 0 ? 0.32 : group == 1 ? 0.15 : group == 3 ? 0.35 :
+                group == 4 ? 0.22 : 0.0;
+    float3 wind_d = normalize(float3(1.0, 0.0, 0.35));
+    float fl = min(v.flex, 1.6);
+    float bend = fl * fl * amp * gust * vd[4].y;
+    wp += wind_d * bend * ib.x;
+    /* The leaves' own flutter: smooth along each one, so a leaf bends rather
+     * than tears; only where it is free (flex past 1). */
+    float free_ = saturate(v.flex - 1.0);
+    wp.y += sin(t * 4.1 + phase * 3.0 + v.p.y * 0.35) * 0.10 * free_ * amp * vd[4].y * ib.x;
+    wp += ia.xyz;
+    /* Into the picture as the game projects: the camera's space, then
+     * Glide's x, y and w. */
+    float3 rel = wp - float3(vd[0].w, vd[1].w, vd[2].w);
+    float3 cv = float3(dot(rel, vd[0].xyz), dot(rel, vd[1].xyz), dot(rel, vd[2].xyz));
+    float3 P = float3(cv.x, -cv.y, cv.z) * vd[3].x;
+    /* Kept homogeneous, undivided, so a corner behind the camera is cut
+     * at the near plane rather than flung across the picture. */
+    float wz = P.z;
+    float2 pxw = vd[3].zw * wz + P.xy * vd[3].y;
+    o.pos = float4(pxw.x * (2.0 / vs_surface.x) - wz,
+                   wz - pxw.y * (2.0 / vs_surface.y), (wz - 8.0) * 0.5, wz);
+    o.n = wn;
+    o.col = v.col * (0.9 + 0.2 * prop_rand(seed, 77.0));
+    o.w = wz;
+    o.wpos = wp;
+    o.tuv = v.tuv;
+    o.fade = fade;
+    return o;
+}
+
+/* The props' light: the sun (pd[20].xyz, the world's) and the sky, then the
+ * game's own fog, and the depth as the game's w-buffer has it. */
+MainPSOut prop_ps(PropOut i)
+{
+    MainPSOut o;
+    /* Fading in or out: a dissolve, pixel by pixel, over a 4 by 4 pattern. */
+    static const float k_bayer[16] = {
+        0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0,
+        3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0,
+    };
+    uint2 bp = uint2(i.pos.xy) & 3u;
+    if (i.fade < (k_bayer[bp.y * 4 + bp.x] + 0.5) / 16.0)
+        discard;
+    float3 N = normalize(i.n);
+    float3 V = normalize(float3(asfloat(pd[21].w), asfloat(pd[22].w), asfloat(pd[23].w)) - i.wpos);
+    if (dot(N, V) < 0.0)
+        N = -N;
+    float3 L = asfloat(pd[20].xyz);
+    float diff = saturate(dot(N, L));
+    float sky = 0.5 + 0.5 * N.y;
+    float3 alb = i.col;
+    uint mat = uint(i.tuv.z + 0.5);
+    if (mat == 1) {
+        float ring = frac(i.tuv.y);
+        float seam = smoothstep(0.0, 0.12, ring) * smoothstep(1.0, 0.82, ring);
+        if (pd[20].w != 0) {
+            /* The game's own palm bark (tex0), twice round the trunk and
+             * square along it. */
+            float3 bark = tex0.Sample(smp0, float2(i.tuv.x * 2.0, i.tuv.y * 0.72)).rgb;
+            alb = bark * 1.1 * (0.85 + 0.15 * seam);
+        } else {
+            /* Bark of its own: a dark seam at each ring, grain between. */
+            float grain = w_noise(float2(i.tuv.x * 24.0, i.tuv.y * 3.0));
+            alb *= (0.62 + 0.38 * seam) * (0.85 + 0.3 * grain);
+        }
+    } else if (mat == 4) {
+        /* A vine's leaf: a pointed oval cut from its quad, veined. */
+        float x = (i.tuv.x - 0.5) * 2.0, y = i.tuv.y;
+        float half_w = pow(saturate(sin(3.14159 * y)), 0.7) * (1.0 - 0.35 * y);
+        if (abs(x) > half_w)
+            discard;
+        alb *= lerp(0.8, 1.0, smoothstep(0.0, 0.15, abs(x))) *
+               (0.88 + 0.24 * w_noise(i.tuv.xy * float2(5.0, 9.0)));
+    } else if (mat == 5) {
+        /* A fern's frond: a rib with leaflets, pairs of notches cut in. */
+        float x = abs(i.tuv.x - 0.5) * 2.0, y = i.tuv.y;
+        float comb = frac(y * 11.0);
+        float leaflet = 0.25 + 0.75 * smoothstep(0.0, 0.35, comb) * smoothstep(1.0, 0.75, comb);
+        if (x > leaflet && x > 0.12)
+            discard;
+        alb *= lerp(0.8, 1.0, smoothstep(0.05, 0.2, x));
+    } else if (mat == 2) {
+        /* A leaf: its midrib darker, its edges and tip lighter. */
+        float mid = abs(i.tuv.x - 0.5) * 2.0;
+        alb *= lerp(0.78, 1.0, smoothstep(0.0, 0.18, mid)) * (0.92 + 0.16 * mid) *
+               (0.9 + 0.2 * w_noise(i.tuv.xy * float2(6.0, 18.0)));
+    }
+    float3 c = alb * (0.30 + 0.22 * sky + 0.78 * diff);
+    uint3 src = uint3(clamp(c * 255.0 + 0.5, 0.0, 255.0));
+    float oow = 1.0 / max(i.w, 1.0e-3);
+    if (pd[6].w != 0) {
+        uint ff = fog_factor_i(oow * asfloat(pd[18].y));
+        uint fog_color = pd[7].x;
+        uint3 fc = uint3((fog_color >> 16) & 255, (fog_color >> 8) & 255, fog_color & 255);
+        src = uint3(int3(src) + (int3(fc) - int3(src)) * int(ff) / 255);
+    }
+    o.color = float4(float3(src) / 255.0, 1.0);
+    o.depth = float(min(wdepth_i(oow), 65535u)) / 65535.0;
     return o;
 }
