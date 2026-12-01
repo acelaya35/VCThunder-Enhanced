@@ -1520,7 +1520,7 @@ int ws_claim_primitive(const char *name, void *real, uint32_t va)
 }
 
 /* Validate all widescreen anchors before binding Glide primitives. */
-static void widescreen_arm(void)
+static int widescreen_arm_try(void)
 {
     int hydro_repairs, offroad_repairs;
 
@@ -1550,7 +1550,7 @@ static void widescreen_arm(void)
             s_real_viewport_init = (viewport_init_fn)hook_call_through(
                 G->viewport_init, (void *)gl_viewport_init,
                 G->hook_viewport_init);
-        return;
+        return 1;
     }
     if (!game_require("widescreen", "the sole writer of the viewport block and "
                       "its relocatable prologue",
@@ -1563,7 +1563,7 @@ static void widescreen_arm(void)
                       G->viewport_zscreen) ||
         !game_require("widescreen", "_Init3dfx_nHorizontalPixels",
                       G->init3dfx_hpixels))
-        return;
+        return 0;
     hydro_repairs = strcmp(G->id, "hydro") == 0;
     offroad_repairs = strcmp(G->id, "offroad") == 0;
     if (hydro_repairs) {
@@ -1571,7 +1571,7 @@ static void widescreen_arm(void)
                           "and relocatable prologues",
                           G->ws_lensflare && G->hook_ws_lensflare &&
                           G->ws_drawqueue && G->hook_ws_drawqueue))
-            return;
+            return 0;
     } else if (offroad_repairs) {
         if (!game_require("widescreen", "Offroad's audited pre-seam/state "
                           "consumers and relocatable prologues",
@@ -1579,11 +1579,11 @@ static void widescreen_arm(void)
                           G->ws_racer_tag && G->hook_ws_racer_tag &&
                           G->ws_race_update && G->hook_ws_race_update &&
                           G->ws_flag_icon && G->hook_ws_flag_icon))
-            return;
+            return 0;
     } else {
         LOGE("geometry: widescreen refused; %s has no audited consumer "
              "repair profile", G->id);
-        return;
+        return 0;
     }
     /* Both of these take primitive entry points away from this origin, and an
      * origin applied to some triangles and not others is worse than one that
@@ -1592,14 +1592,14 @@ static void widescreen_arm(void)
         LOGE("geometry: widescreen refused; time_calls / trace_draw_state "
              "claim grDrawTriangle, so the seam origin could not reach every "
              "primitive. Turn the diagnostic off or the mode off.");
-        return;
+        return 0;
     }
     s_real_viewport_init = (viewport_init_fn)hook_call_through(
         G->viewport_init, (void *)gl_viewport_init, G->hook_viewport_init);
     if (!s_real_viewport_init) {
         LOGE("geometry: widescreen; the viewport hook was refused; the mode "
              "is off");
-        return;
+        return 0;
     }
     if (hydro_repairs) {
         s_real_ws_lensflare = (ws_void_fn)hook_call_through(
@@ -1611,7 +1611,7 @@ static void widescreen_arm(void)
         if (!s_real_ws_lensflare || !s_real_ws_drawqueue) {
             LOGE("geometry: widescreen; a required Hydro consumer hook was "
                  "refused; the mode is off");
-            return;
+            return 0;
         }
         LOGI("geometry: widescreen; Hydro's lens-flare LFB read and "
              "projected draw queue are hooked at their pre-seam decisions");
@@ -1647,7 +1647,7 @@ static void widescreen_arm(void)
             !s_real_ws_race_update || !s_real_ws_flag_icon) {
             LOGE("geometry: widescreen; a required Offroad consumer hook "
                  "was refused; the mode is off");
-            return;
+            return 0;
         }
         LOGI("geometry: widescreen; Offroad's spark/racer-tag projection "
              "and race/flag FOV state consumers are hooked at their pre-seam "
@@ -1741,6 +1741,20 @@ static void widescreen_arm(void)
     LOGI("geometry: widescreen armed; the game keeps its own 2D coordinate "
          "system and the seam carries the origin; the raster settles it at "
          "grSstWinOpen");
+    return 1;
+}
+
+/* A refusal turns the mode off for the run, not just the origin: the raster,
+ * the surface and the LFB fields are sized from g_cfg.widescreen when the
+ * surface opens, after this, and a widened raster with no origin under it
+ * draws every native 2D page shifted and stretched. */
+static void widescreen_arm(void)
+{
+    if (!widescreen_arm_try() && g_cfg.widescreen) {
+        g_cfg.widescreen = 0;
+        LOGW("geometry: widescreen is off for this run (see the error above); "
+             "the game draws its own 4:3 raster");
+    }
 }
 
 /* Settle the origin once the surface is open and the raster is known. Called

@@ -959,6 +959,17 @@ static const struct { const char *key, *value, *text; } k_choice_text[] = {
     { "upscale_2d",       "fsr1",        "Sharp (AMD FSR 1.0)"  },
     { "texmag",           "bilinear",    "Off - plain stretch (bilinear)" },
     { "texmag",           "catmull_rom", "Smooth (Catmull-Rom)" },
+    { "bloom",            "off",         "Off"                  },
+    { "bloom",            "subtle",      "Subtle"               },
+    { "bloom",            "normal",      "Normal"               },
+    { "bloom",            "strong",      "Strong"               },
+    { "colour_grading",   "off",         "Off - as the arcade"  },
+    { "colour_grading",   "vivid",       "Vivid"                },
+    { "colour_grading",   "warm",        "Warm"                 },
+    { "colour_grading",   "cool",        "Cool"                 },
+    { "crt",              "off",         "Off"                  },
+    { "crt",              "scanlines",   "Scanlines"            },
+    { "crt",              "full",        "Full tube (curve and mask)" },
     { "boost_effect",     "off",         "Off"                  },
     { "boost_effect",     "subtle",      "Subtle"               },
     { "boost_effect",     "normal",      "Normal"               },
@@ -2608,7 +2619,9 @@ static int setting_inert(unsigned index)
     if (!strcmp(d->key, "vcglide_threads"))
         return !_stricmp(renderer, "gpu");
     if (!strcmp(d->key, "render_scale") || !strcmp(d->key, "vsync") ||
-        !strcmp(d->key, "anisotropy"))
+        !strcmp(d->key, "anisotropy") || !strcmp(d->key, "anti_aliasing") ||
+        !strcmp(d->key, "bloom") || !strcmp(d->key, "colour_grading") ||
+        !strcmp(d->key, "crt"))
         return !_stricmp(renderer, "cpu");
     if (!strcmp(d->key, "texmag") || !strcmp(d->key, "upscale_2d"))
         return !_stricmp(renderer, "cpu") ||

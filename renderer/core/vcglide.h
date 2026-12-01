@@ -42,6 +42,11 @@ typedef struct {
     char     aspect[16];        /* raster | 4:3 | 16:9 | stretch */
     char     upscale_2d[16];    /* bilinear | catmull_rom | fsr1 */
     char     texmag[16];        /* bilinear | catmull_rom: 3D texture magnifier */
+    int      antialias;         /* the GPU backend smooths the scene's edges */
+    int      bloom;             /* 0 off, 1 subtle, 2 normal, 3 strong       */
+    int      grade;             /* colour grading: 0 off, 1 vivid, 2 warm,
+                                 * 3 cool                                    */
+    int      crt;               /* 0 off, 1 scanlines, 2 the whole tube      */
     int      anisotropy;        /* 1 (Glide's own LOD) .. 16: the GPU
                                  * backend's taps along a surface seen edge-on */
     char     vsync[8];          /* auto | off: the GPU swapchain's present mode */

@@ -506,6 +506,176 @@ float4 gamma_ps(CopyOut i) : SV_Target0
                   tex1.Load(int3(k.b, 0, 0)).b, 1.0);
 }
 
+/* [graphics] anti_aliasing: the scene, before the 2D layer goes over it,
+ * smoothed where an edge crosses it. Authored here after the published idea
+ * of directional edge blending: where the 3x3 neighbourhood's brightness
+ * spans enough, the pixel is averaged along the edge, the direction taken
+ * from the diagonal neighbours' brightness; a wide blend that overshoots the
+ * neighbourhood falls back to the narrow one. tex0 is the scene, texel for
+ * pixel; pd[0].xy its size. */
+float aa_luma(float4 c)
+{
+    return dot(c.rgb, float3(0.299, 0.587, 0.114));
+}
+
+float4 aa_at(int2 p, int2 hi)
+{
+    return tex0.Load(int3(clamp(p, int2(0, 0), hi), 0));
+}
+
+float4 aa_bilinear(float2 q, int2 hi)
+{
+    float2 c = q - 0.5;
+    int2 a = int2(floor(c));
+    float2 f = c - float2(a);
+    float4 top = lerp(aa_at(a, hi), aa_at(a + int2(1, 0), hi), f.x);
+    float4 bot = lerp(aa_at(a + int2(0, 1), hi), aa_at(a + int2(1, 1), hi), f.x);
+    return lerp(top, bot, f.y);
+}
+
+float4 aa_ps(CopyOut i) : SV_Target0
+{
+    int2 p = int2(i.pos.xy);
+    int2 hi = int2(pd[0].xy) - 1;
+    float4 m = aa_at(p, hi);
+    float lm = aa_luma(m);
+    float ln = aa_luma(aa_at(p + int2(0, -1), hi));
+    float ls = aa_luma(aa_at(p + int2(0, 1), hi));
+    float lw = aa_luma(aa_at(p + int2(-1, 0), hi));
+    float le = aa_luma(aa_at(p + int2(1, 0), hi));
+    float lnw = aa_luma(aa_at(p + int2(-1, -1), hi));
+    float lne = aa_luma(aa_at(p + int2(1, -1), hi));
+    float lsw = aa_luma(aa_at(p + int2(-1, 1), hi));
+    float lse = aa_luma(aa_at(p + int2(1, 1), hi));
+    float lo = min(min(min(lm, ln), min(ls, lw)),
+                   min(min(le, lnw), min(lne, min(lsw, lse))));
+    float top = max(max(max(lm, ln), max(ls, lw)),
+                    max(max(le, lnw), max(lne, max(lsw, lse))));
+    if (top - lo < max(0.0625, top * 0.166))
+        return m;
+    float2 dir;
+    dir.x = (lsw + lse) - (lnw + lne);
+    dir.y = (lnw + lsw) - (lne + lse);
+    float reduce = max((lnw + lne + lsw + lse) * 0.03125, 1.0 / 128.0);
+    dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), -8.0, 8.0);
+    float2 q = i.pos.xy;
+    float4 a = 0.5 * (aa_bilinear(q - dir / 6.0, hi) +
+                      aa_bilinear(q + dir / 6.0, hi));
+    float4 b = 0.5 * a + 0.25 * (aa_bilinear(q - dir * 0.5, hi) +
+                                 aa_bilinear(q + dir * 0.5, hi));
+    float lb = aa_luma(b);
+    float4 r = (lb < lo || lb > top) ? a : b;
+    return float4(r.rgb, m.a);
+}
+
+/* [graphics] bloom. bloom_down_ps: a quarter-size picture of what is bright
+ * in the scene, each texel the 4x4 block under it with everything below the
+ * threshold (pd[0].z, asfloat) taken out. tex0 the scene, pd[0].xy its
+ * size. */
+float4 bloom_down_ps(CopyOut i) : SV_Target0
+{
+    int2 hi = int2(pd[0].xy) - 1;
+    int2 b = int2(i.pos.xy) * 4;
+    float th = asfloat(pd[0].z);
+    float3 sum = 0.0;
+    [unroll] for (int y = 0; y < 4; y++)
+        [unroll] for (int x = 0; x < 4; x++) {
+            float3 c = aa_at(b + int2(x, y), hi).rgb;
+            float l = max(c.r, max(c.g, c.b));
+            sum += c * saturate((l - th) / max(1.0 - th, 0.01));
+        }
+    return float4(sum / 16.0, 1.0);
+}
+
+/* One direction of a 9-tap Gaussian (sigma about 2): pd[0].xy the size,
+ * pd[0].z 0 across, 1 down. */
+float4 bloom_blur_ps(CopyOut i) : SV_Target0
+{
+    static const float w[5] = { 0.2042, 0.1802, 0.1238, 0.0663, 0.0276 };
+    int2 hi = int2(pd[0].xy) - 1;
+    int2 p = int2(i.pos.xy);
+    int2 d = pd[0].z != 0 ? int2(0, 1) : int2(1, 0);
+    float3 sum = aa_at(p, hi).rgb * w[0];
+    [unroll] for (int k = 1; k < 5; k++)
+        sum += (aa_at(p + d * k, hi).rgb + aa_at(p - d * k, hi).rgb) * w[k];
+    return float4(sum, 1.0);
+}
+
+/* The scene on its way to the display: tex0 the scene, texel for pixel; tex1
+ * the blurred bloom at a quarter of its size, added at pd[0].z (asfloat);
+ * then [graphics] colour_grading, pd[1]: contrast, saturation (asfloat),
+ * and the tint in pd[2].xyz. pd[0].xy the scene's size, pd[0].w the bloom's
+ * width and pd[1].z its height. */
+float4 post_final_ps(CopyOut i) : SV_Target0
+{
+    int2 p = int2(i.pos.xy);
+    float4 m = tex0.Load(int3(p, 0));
+    float3 c = m.rgb;
+    float bloom = asfloat(pd[0].z);
+    if (bloom > 0.0) {
+        int2 bhi = int2(pd[0].w, pd[1].z) - 1;
+        float2 q = (float2(p) + 0.5) / 4.0 - 0.5;
+        int2 a = int2(floor(q));
+        float2 f = q - float2(a);
+        float3 t = lerp(tex1.Load(int3(clamp(a, 0, bhi), 0)).rgb,
+                        tex1.Load(int3(clamp(a + int2(1, 0), 0, bhi), 0)).rgb, f.x);
+        float3 b = lerp(tex1.Load(int3(clamp(a + int2(0, 1), 0, bhi), 0)).rgb,
+                        tex1.Load(int3(clamp(a + int2(1, 1), 0, bhi), 0)).rgb, f.x);
+        /* Screen, not add: a bright pixel glows without clipping flat. */
+        float3 g = saturate(lerp(t, b, f.y) * bloom);
+        c = 1.0 - (1.0 - c) * (1.0 - g);
+    }
+    float contrast = asfloat(pd[1].x), sat = asfloat(pd[1].y);
+    if (contrast > 0.0) {
+        c = saturate((c - 0.5) * contrast + 0.5);
+        float l = dot(c, float3(0.299, 0.587, 0.114));
+        c = saturate(lerp(float3(l, l, l), c, sat) * asfloat(pd[2].xyz));
+    }
+    return float4(c, m.a);
+}
+
+/* [graphics] crt: the finished picture, HUD and all, drawn into the window
+ * like a cabinet's monitor. pd[0].x 1 scanlines, 2 scanlines with the
+ * tube's curve, mask and corners; pd[0].y the game's rows; pd[0].z the
+ * picture's height in window pixels, pd[0].w its width (asfloat). */
+float4 crt_ps(CopyOut i) : SV_Target0
+{
+    uint mode = pd[0].x;
+    float rows = float(pd[0].y), outh = asfloat(pd[0].z), outw = asfloat(pd[0].w);
+    float2 uv = i.uv;
+    float edge = 1.0;
+    if (mode >= 2) {
+        float2 c = uv * 2.0 - 1.0;
+        c *= 1.0 + float2(c.y * c.y * 0.045, c.x * c.x * 0.06);
+        uv = c * 0.5 + 0.5;
+        if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0)
+            return float4(0.0, 0.0, 0.0, 1.0);
+        /* Rounded, darkened corners. */
+        float2 e = min(uv, 1.0 - uv) * float2(outw, outh);
+        edge = saturate(min(e.x, e.y) / 6.0);
+        float2 v = uv * (1.0 - uv);
+        edge *= pow(saturate(v.x * v.y * 16.0), 0.18);
+    }
+    float3 col = tex0.Sample(smp0, uv).rgb;
+    /* A row is lit at its middle and dark between rows, once a row has the
+     * window pixels to show it. */
+    float per = outh / max(rows, 1.0);
+    if (per >= 1.5) {
+        float strength = mode >= 2 ? 0.5 : 0.38;
+        float f = frac(uv.y * rows) - 0.5;
+        float beam = 0.5 + 0.5 * cos(6.2831853 * f);
+        col *= lerp(1.0, beam, strength) * (1.0 + strength * 0.55);
+    }
+    if (mode >= 2) {
+        uint k = uint(i.pos.x) % 3u;
+        float3 mask = k == 0 ? float3(1.08, 0.94, 0.94)
+                    : k == 1 ? float3(0.94, 1.08, 0.94)
+                             : float3(0.94, 0.94, 1.08);
+        col *= mask;
+    }
+    return float4(saturate(col) * edge, 1.0);
+}
+
 /* Under a bezel, the presented picture and the art over it: one filtered
  * sample, the art premultiplied with its mips; the pipeline blends or not. */
 float4 bezel_ps(CopyOut i) : SV_Target0

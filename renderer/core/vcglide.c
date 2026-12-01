@@ -354,6 +354,13 @@ void vgl_init(void)
     vgl_cfg.render_scale   = (int)cfg_num("VCGLIDE_RENDER_SCALE", 1);
     if (vgl_cfg.render_scale < 1) vgl_cfg.render_scale = 1;
     if (vgl_cfg.render_scale > 8) vgl_cfg.render_scale = 8;
+    vgl_cfg.antialias      = cfg_num("VCGLIDE_ANTIALIAS", 0) != 0;
+    vgl_cfg.bloom          = (int)cfg_num("VCGLIDE_BLOOM", 0);
+    if (vgl_cfg.bloom < 0 || vgl_cfg.bloom > 3) vgl_cfg.bloom = 0;
+    vgl_cfg.grade          = (int)cfg_num("VCGLIDE_GRADE", 0);
+    if (vgl_cfg.grade < 0 || vgl_cfg.grade > 3) vgl_cfg.grade = 0;
+    vgl_cfg.crt            = (int)cfg_num("VCGLIDE_CRT", 0);
+    if (vgl_cfg.crt < 0 || vgl_cfg.crt > 2) vgl_cfg.crt = 0;
     vgl_cfg.anisotropy     = (int)cfg_num("VCGLIDE_ANISOTROPY", 1);
     if (vgl_cfg.anisotropy < 1) vgl_cfg.anisotropy = 1;
     if (vgl_cfg.anisotropy > 16) vgl_cfg.anisotropy = 16;

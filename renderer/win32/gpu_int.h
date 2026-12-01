@@ -68,6 +68,7 @@ extern SDL_GPUCommandBuffer *s_cmd;     /* the frame's, or NULL             */
 extern SDL_GPUTexture *s_white;         /* a 1x1 white texture              */
 extern SDL_GPUTexture *s_color[2], *s_depth;
 extern int s_w, s_h, s_scale, s_iw, s_ih;   /* native, scale, internal     */
+extern int s_layered;   /* 2D in its own layer: above 1x, or anti-aliasing  */
 extern int s_rx, s_ry, s_rw, s_rh;          /* the raster rectangle        */
 extern int s_vx0, s_vy0, s_vx1, s_vy1;      /* its drawn part              */
 extern int s_surface_pushed;

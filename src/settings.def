@@ -115,6 +115,30 @@ SETTING("graphics", "texmag",
              SF_UNSHIPPED | SF_TOGGLE, WARNING_NONE,
              "Smooths the 3D picture's textures when the 3D scale is above 1x. Off "
              "is a plain stretch."))
+SETTING("graphics", "anti_aliasing",
+        STORE(VCT_STORE_BOOL, anti_aliasing, "true", NULL, 0, 0),
+        SHOW(GROUP_GFX_PICTURE, "Anti-aliasing", ST_BOOL,
+             SF_UNSHIPPED, WARNING_NONE,
+             "Smooths the jagged edges of the 3D picture. The HUD and menus "
+             "stay sharp. Graphics card only."))
+SETTING("graphics", "bloom",
+        STORE(VCT_STORE_ENUM, bloom, "off", "off|subtle|normal|strong", 0, 0),
+        SHOW(GROUP_GFX_PICTURE, "Bloom", ST_ENUM, SF_UNSHIPPED, WARNING_NONE,
+             "A soft glow around the bright parts of the 3D picture: the sun, "
+             "lights, explosions. The HUD and menus stay as they are. "
+             "Graphics card only."))
+SETTING("graphics", "colour_grading",
+        STORE(VCT_STORE_ENUM, colour_grading, "off", "off|vivid|warm|cool", 0, 0),
+        SHOW(GROUP_GFX_PICTURE, "Colour grading", ST_ENUM, SF_UNSHIPPED,
+             WARNING_NONE,
+             "Gives the 3D picture more contrast and colour (vivid), or a warmer "
+             "or cooler tint. Off is the arcade's colours. Graphics card only."))
+SETTING("graphics", "crt",
+        STORE(VCT_STORE_ENUM, crt, "off", "off|scanlines|full", 0, 0),
+        SHOW(GROUP_GFX_PICTURE, "CRT effect", ST_ENUM, SF_UNSHIPPED, WARNING_NONE,
+             "Makes the whole picture look like the cabinet's tube monitor: "
+             "scanlines, or scanlines with the tube's curve and colour mask. "
+             "Scanlines show best with a large window. Graphics card only."))
 SETTING("graphics", "anisotropy",
         STORE(VCT_STORE_UINT, anisotropy, "8", NULL, 1, 16),
         SHOW(GROUP_GFX_PICTURE, "Anisotropic Filtering", ST_UINT,

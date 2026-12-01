@@ -551,6 +551,18 @@ static void vcglide_configure(void)
     SetEnvironmentVariableA("VCGLIDE_ASPECT", g_cfg.aspect);
     SetEnvironmentVariableA("VCGLIDE_UPSCALE_2D", g_cfg.upscale_2d);
     SetEnvironmentVariableA("VCGLIDE_TEXMAG", g_cfg.texmag);
+    SetEnvironmentVariableA("VCGLIDE_ANTIALIAS", g_cfg.anti_aliasing ? "1" : "0");
+    SetEnvironmentVariableA("VCGLIDE_BLOOM",
+                            !strcmp(g_cfg.bloom, "subtle") ? "1" :
+                            !strcmp(g_cfg.bloom, "normal") ? "2" :
+                            !strcmp(g_cfg.bloom, "strong") ? "3" : "0");
+    SetEnvironmentVariableA("VCGLIDE_GRADE",
+                            !strcmp(g_cfg.colour_grading, "vivid") ? "1" :
+                            !strcmp(g_cfg.colour_grading, "warm") ? "2" :
+                            !strcmp(g_cfg.colour_grading, "cool") ? "3" : "0");
+    SetEnvironmentVariableA("VCGLIDE_CRT",
+                            !strcmp(g_cfg.crt, "scanlines") ? "1" :
+                            !strcmp(g_cfg.crt, "full") ? "2" : "0");
     snprintf(n, sizeof n, "%u", g_cfg.anisotropy ? g_cfg.anisotropy : 1);
     SetEnvironmentVariableA("VCGLIDE_ANISOTROPY", n);
     SetEnvironmentVariableA("VCGLIDE_VSYNC", g_cfg.vsync);

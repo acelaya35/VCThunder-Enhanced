@@ -147,6 +147,17 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
 - `texmag` is how 3D textures are drawn where they are stretched, which at `render_scale` 3 is
   most of the 3D: `bilinear` (as the cabinet) or `catmull_rom` (sharper, rounder texels; the
   default). Above `render_scale` 1 only.
+- `anti_aliasing` smooths the jagged edges of the 3D picture: where an edge crosses a pixel, it is
+  blended along the edge. The HUD and menus are kept apart from the scene and are not touched.
+  `true` by default; GPU only, at any `render_scale`, and it adds to what a higher
+  `render_scale` already smooths.
+- `bloom` (`off`, `subtle`, `normal`, `strong`) adds a soft glow around the bright parts of the 3D
+  picture. `colour_grading` (`off`, `vivid`, `warm`, `cool`) gives it more contrast and colour or
+  a tint. Both work on the scene before the HUD and menus go over it. `crt` (`off`, `scanlines`,
+  `full`) draws the whole finished picture, HUD included, like the cabinet's tube: a dark gap
+  between the game's 400 rows, and with `full` the tube's curve, colour mask and dark corners. The
+  rows need at least two window pixels each to show, so it wants a window of twice the raster or
+  more. All three are off by default and GPU only.
 - `anisotropy` keeps 3D textures sharp where a surface is seen edge-on, the track ahead above
   all. Glide takes a texture's level from its longest step across a pixel, which blurs such a
   surface; with `2`..`16` the GPU takes a level up to that many times finer and that many samples
@@ -553,6 +564,10 @@ trims (§4.3.1).
 | `render_scale` | `1` | 1..8, GPU only |
 | `upscale_2d` | `catmull_rom` | `bilinear` \| `catmull_rom` \| `fsr1`; above `render_scale` 1 (§3.2) |
 | `texmag` | `catmull_rom` | `bilinear` \| `catmull_rom`; 3D textures above `render_scale` 1 (§3.2) |
+| `anti_aliasing` | `true` | `true` \| `false`; smooths the 3D picture's edges, GPU only (§3.2) |
+| `bloom` | `off` | `off` \| `subtle` \| `normal` \| `strong`; glow on the 3D picture's bright parts, GPU only (§3.2) |
+| `colour_grading` | `off` | `off` \| `vivid` \| `warm` \| `cool`; the 3D picture's contrast and colour, GPU only (§3.2) |
+| `crt` | `off` | `off` \| `scanlines` \| `full`; the whole picture as a tube monitor, GPU only (§3.2) |
 | `anisotropy` | `8` | 1..16; 1 is off. 3D textures seen edge-on, GPU only (§3.2) |
 | `lod_distance` | `100` | 100..500 %: each mesh keeps its detail that much further away; 500 never lowers it. Hydro and Offroad; picture only, never the race |
 | `fog_distance` | `100` | 100..300 %: the fog closes in that much further away, in every renderer. It shows more of each course, and can show where a course stops being drawn |

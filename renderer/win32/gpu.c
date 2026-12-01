@@ -79,7 +79,29 @@ static SDL_GPUSampler *s_bezel_sampler;
 /* The display's gamma table (vgl.h): a 256x1 lookup texture, uploaded again
  * whenever the game loads a table, and the copy of the display the pass
  * reads while it writes the display. */
-static SDL_GPUShader *s_gamma_ps;
+static SDL_GPUShader *s_gamma_ps, *s_aa_ps;
+static SDL_GPUShader *s_bloom_down_ps, *s_bloom_blur_ps, *s_post_final_ps;
+static SDL_GPUShader *s_crt_ps;
+static SDL_GPUGraphicsPipeline *s_aa_pipe, *s_bloom_down_pipe;
+static SDL_GPUGraphicsPipeline *s_bloom_blur_pipe, *s_post_final_pipe;
+static SDL_GPUGraphicsPipeline *s_crt_pipe;
+static int s_crt_tried;
+/* The scene's way to the display (prepare_display): two pictures at its
+ * size to pass it between, and two at a quarter of it for the bloom. Made
+ * at first use, released with the display. */
+static SDL_GPUTexture *s_post[2], *s_bloom_tex[2];
+
+static void post_release(void)
+{
+    int k;
+
+    for (k = 0; k < 2; k++) {
+        if (s_post[k]) SDL_ReleaseGPUTexture(device(), s_post[k]);
+        if (s_bloom_tex[k]) SDL_ReleaseGPUTexture(device(), s_bloom_tex[k]);
+        s_post[k] = s_bloom_tex[k] = NULL;
+    }
+}
+int s_layered;
 static SDL_GPUGraphicsPipeline *s_gamma_pipe;
 static SDL_GPUTexture *s_gamma_lut, *s_gamma_src;
 static unsigned s_gamma_gen;
@@ -798,6 +820,28 @@ int vgl_gpu_preload(void)
             goto done;
         }
     }
+    /* [graphics] anti_aliasing, bloom and colour_grading: a missing pass
+     * shows the scene without it. */
+    s_aa_ps = make_shader(DXBC(aa_ps), SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+    if (s_aa_ps)
+        s_aa_pipe = layer_pipeline(s_aa_ps, 0, 0, 1);
+    s_bloom_down_ps = make_shader(DXBC(bloom_down_ps),
+                                  SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+    s_bloom_blur_ps = make_shader(DXBC(bloom_blur_ps),
+                                  SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+    s_post_final_ps = make_shader(DXBC(post_final_ps),
+                                  SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
+    s_crt_ps = make_shader(DXBC(crt_ps), SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+    if (s_bloom_down_ps)
+        s_bloom_down_pipe = layer_pipeline(s_bloom_down_ps, 0, 0, 1);
+    if (s_bloom_blur_ps)
+        s_bloom_blur_pipe = layer_pipeline(s_bloom_blur_ps, 0, 0, 1);
+    if (s_post_final_ps)
+        s_post_final_pipe = layer_pipeline(s_post_final_ps, 0, 0, 1);
+    if (!s_aa_pipe || !s_bloom_down_pipe || !s_bloom_blur_pipe ||
+        !s_post_final_pipe || !s_crt_ps)
+        vgl_log(0, "gpu: a post-processing pass could not be made (%s); the "
+                   "picture is shown without it", SDL_GetError());
     s_ready = 1;
     vgl_log(0, "gpu: SDL %d.%d.%d, driver %s, D3D12/DXBC backend ready",
             SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_MICRO_VERSION,
@@ -833,6 +877,7 @@ static void release_surface_resources(void)
     s_depth = s_native = s_native_depth = s_lfb_tex = s_display = NULL;
     if (s_gamma_src) SDL_ReleaseGPUTexture(device(), s_gamma_src);
     s_gamma_src = NULL;
+    post_release();
     layer_release_targets();
 }
 
@@ -864,7 +909,12 @@ static int create_targets(int scale)
     tci.size = (Uint32)((size_t)s_w * s_h * 4);   /* the wider of the two */
     s_download = SDL_CreateGPUTransferBuffer(device(), &tci);
     s_depth_dirty = 1;
-    if (scale > 1 && !layer_create_targets())
+    /* Anti-aliasing smooths the scene's edges, not the HUD's text: it needs
+     * the 2D apart from the scene, which is what the layer is, so it uses
+     * the layer at 1x too. */
+    s_layered = scale > 1 || vgl_cfg.antialias || vgl_cfg.bloom ||
+                vgl_cfg.grade;
+    if (s_layered && !layer_create_targets())
         return 0;
     return s_color[0] && s_color[1] && s_depth && s_native &&
            s_native_depth && s_lfb_tex && s_download;
@@ -918,7 +968,8 @@ static int bezel_ready(void)
 /* A full-quad pipeline into the swapchain sampling tex0: `blend` lays a
  * premultiplied source over what is there (ONE / ONE_MINUS_SRC_ALPHA),
  * otherwise it replaces it. Colour only, so the swapchain stays opaque. */
-static SDL_GPUGraphicsPipeline *swapchain_pipeline(int blend)
+static SDL_GPUGraphicsPipeline *swapchain_pipeline_ps(SDL_GPUShader *ps,
+                                                      int blend)
 {
     SDL_GPUColorTargetDescription color;
     SDL_GPUGraphicsPipelineCreateInfo ci;
@@ -940,7 +991,7 @@ static SDL_GPUGraphicsPipeline *swapchain_pipeline(int blend)
     color.blend_state.color_write_mask = SDL_GPU_COLORCOMPONENT_R |
         SDL_GPU_COLORCOMPONENT_G | SDL_GPU_COLORCOMPONENT_B;
     ci.vertex_shader = s_copy_vs;
-    ci.fragment_shader = s_bezel_ps;
+    ci.fragment_shader = ps;
     ci.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
     ci.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
     ci.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
@@ -951,6 +1002,48 @@ static SDL_GPUGraphicsPipeline *swapchain_pipeline(int blend)
     return SDL_CreateGPUGraphicsPipeline(device(), &ci);
 }
 
+static SDL_GPUGraphicsPipeline *swapchain_pipeline(int blend)
+{
+    return swapchain_pipeline_ps(s_bezel_ps, blend);
+}
+
+/* The filtered sampler the window's picture is drawn with. */
+static SDL_GPUSampler *present_sampler(void)
+{
+    if (!s_bezel_sampler) {
+        SDL_GPUSamplerCreateInfo si;
+
+        memset(&si, 0, sizeof si);
+        si.min_filter = SDL_GPU_FILTER_LINEAR;
+        si.mag_filter = SDL_GPU_FILTER_LINEAR;
+        si.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
+        si.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+        si.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+        si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+        si.min_lod = 0.0f;
+        si.max_lod = (float)(VGL_BEZEL_LEVELS - 1);
+        s_bezel_sampler = SDL_CreateGPUSampler(device(), &si);
+    }
+    return s_bezel_sampler;
+}
+
+/* [graphics] crt: its window pipeline, made at the first present, as the
+ * swapchain's format is known only then. NULL when off or refused. */
+static SDL_GPUGraphicsPipeline *crt_pipeline(void)
+{
+    if (!vgl_cfg.crt || !s_crt_ps || !s_window || s_lost)
+        return NULL;
+    if (!s_crt_tried) {
+        s_crt_tried = 1;
+        if (present_sampler())
+            s_crt_pipe = swapchain_pipeline_ps(s_crt_ps, 0);
+        if (!s_crt_pipe)
+            vgl_log(0, "gpu: the CRT pass could not be made (%s); the picture "
+                       "is shown without it", SDL_GetError());
+    }
+    return s_crt_pipe;
+}
+
 /* Upload the host's art, every mip level in one transfer and one copy pass,
  * and build the two swapchain pipelines. A failure costs the bezel, never the
  * picture, and is not reported to the device-loss detector: nothing here is a
@@ -958,7 +1051,6 @@ static SDL_GPUGraphicsPipeline *swapchain_pipeline(int blend)
 static void bezel_open(void)
 {
     SDL_GPUTextureCreateInfo tci2;
-    SDL_GPUSamplerCreateInfo si;
     SDL_GPUTransferBufferCreateInfo tci;
     SDL_GPUTransferBuffer *tb = NULL;
     SDL_GPUCommandBuffer *cmd;
@@ -971,18 +1063,7 @@ static void bezel_open(void)
     bezel_close();
     if (!vgl_bezel.levels || !s_window || s_lost)
         return;
-    if (!s_bezel_sampler) {
-        memset(&si, 0, sizeof si);
-        si.min_filter = SDL_GPU_FILTER_LINEAR;
-        si.mag_filter = SDL_GPU_FILTER_LINEAR;
-        si.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
-        si.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-        si.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-        si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-        si.min_lod = 0.0f;
-        si.max_lod = (float)(VGL_BEZEL_LEVELS - 1);
-        s_bezel_sampler = SDL_CreateGPUSampler(device(), &si);
-    }
+    present_sampler();
     s_bezel_pipe = swapchain_pipeline(1);
     s_bezel_pic_pipe = swapchain_pipeline(0);
     memset(&tci2, 0, sizeof tci2);
@@ -1074,6 +1155,17 @@ static void swapchain_quad(SDL_GPURenderPass *pass, SDL_GPUGraphicsPipeline *pip
     vd[0][2] = (float)(r->x + r->w) / (float)cw;
     vd[0][3] = (float)(r->y + r->h) / (float)ch;
     SDL_PushGPUVertexUniformData(s_cmd, 0, vd, sizeof vd);
+    if (pipe == s_crt_pipe && pipe) {
+        ps_data_t ps;
+        float fh = (float)r->h, fw = (float)r->w;
+
+        memset(&ps, 0, sizeof ps);
+        ps.u[0][0] = (unsigned)vgl_cfg.crt;
+        ps.u[0][1] = (unsigned)s_rh;
+        memcpy(&ps.u[0][2], &fh, 4);
+        memcpy(&ps.u[0][3], &fw, 4);
+        SDL_PushGPUFragmentUniformData(s_cmd, 0, &ps, sizeof ps);
+    }
     SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
 }
 
@@ -1099,8 +1191,33 @@ static void bezel_present(SDL_GPUTexture *swap, Uint32 cw, Uint32 ch,
         return;
     }
     if (pic->w > 0 && pic->h > 0)
-        swapchain_quad(pass, s_bezel_pic_pipe, s_display, cw, ch, pic);
+        swapchain_quad(pass, crt_pipeline() ? s_crt_pipe : s_bezel_pic_pipe,
+                       s_display, cw, ch, pic);
     swapchain_quad(pass, s_bezel_pipe, s_bezel_tex, cw, ch, canvas);
+    SDL_EndGPURenderPass(pass);
+}
+
+/* No bezel, [graphics] crt on: the picture across `pic` through the tube. */
+static void crt_present(SDL_GPUTexture *swap, Uint32 cw, Uint32 ch,
+                        const vgl_rect_t *pic)
+{
+    SDL_GPUColorTargetInfo ct;
+    SDL_GPURenderPass *pass;
+
+    if (!cw || !ch || pic->w <= 0 || pic->h <= 0)
+        return;
+    memset(&ct, 0, sizeof ct);
+    ct.texture = swap;
+    ct.load_op = SDL_GPU_LOADOP_CLEAR;
+    ct.clear_color.a = 1.0f;
+    ct.store_op = SDL_GPU_STOREOP_STORE;
+    pass = gpu_fault_injected_at(GF_RENDERPASS)
+               ? NULL : SDL_BeginGPURenderPass(s_cmd, &ct, 1, NULL);
+    if (!pass) {
+        gpu_failed(GF_RENDERPASS);
+        return;
+    }
+    swapchain_quad(pass, s_crt_pipe, s_display, cw, ch, pic);
     SDL_EndGPURenderPass(pass);
 }
 
@@ -1214,6 +1331,10 @@ static int recreate_display(void)
         SDL_ReleaseGPUTexture(device(), s_gamma_src);
         s_gamma_src = NULL;
     }
+    if (s_post[0] || s_bloom_tex[0]) {
+        SDL_WaitForGPUIdle(device());
+        post_release();
+    }
     return 1;
 }
 
@@ -1302,6 +1423,9 @@ int vgl_gpu_open(void *caller_window, int w, int h, int raster_w, int raster_h,
     if (s_scale > 1)
         vgl_log(0, "gpu: 2D layer magnified by %s, 3D textures by %s",
                 vgl_cfg.upscale_2d, vgl_cfg.texmag);
+    vgl_log(0, "gpu: anti-aliasing %s, bloom %d, colour grading %d, crt %d",
+            vgl_cfg.antialias ? "on" : "off", vgl_cfg.bloom, vgl_cfg.grade,
+            vgl_cfg.crt);
     vgl_log(0, "gpu: 3D textures filtered %s",
             vgl_cfg.anisotropy > 1 ? "anisotropically" : "at Glide's own level");
     if (vgl_cfg.anisotropy > 1)
@@ -1737,7 +1861,7 @@ void vgl_gpu_draw_triangle(const float *a, const float *b, const float *c)
         s_draw_state.bind[0].texture = need_tex ? texture_for(0) : s_white;
         s_draw_state.bind[1].texture = need_tmu1 ? texture_for(1) : s_white;
         s_draw_state.pipe = pipeline_for(0);
-        s_draw_state.layerable = s_scale > 1 &&
+        s_draw_state.layerable = s_layered &&
             ((vgl.blend_rgb_src == VGL_BLEND_SRC_ALPHA &&
               vgl.blend_rgb_dst == VGL_BLEND_ONE_MINUS_SRC_ALPHA) ||
              (vgl.blend_rgb_src == VGL_BLEND_ONE &&
@@ -1782,7 +1906,7 @@ void vgl_gpu_draw_triangle(const float *a, const float *b, const float *c)
         tri_bind1[1].sampler = sampler_for(&vgl.tmu[1], 0);
         if (!tri_bind1[0].sampler || !tri_bind1[1].sampler) return;
         build_vertices(vd1, v, ps, 1);
-    } else if (s_scale > 1) {
+    } else if (s_layered) {
         scene_draws(vgl.draw_buffer);
     }
     build_vertices(vd, v, ps, s_scale);
@@ -1835,7 +1959,7 @@ static void clear_rect(int x0, int y0, int x1, int y1,
     SDL_GPURenderPass *pass;
     if (!s_open || x0 >= x1 || y0 >= y1) return;
     flush_batch();
-    if (s_scale > 1)
+    if (s_layered)
         layer_clear(x0, y0, x1, y1, depth);
     end_pass();
     pass = draw_pass();
@@ -1946,6 +2070,111 @@ static void gamma_apply(SDL_GPUTexture *pre)
                 &ps, NULL);
 }
 
+/* A post-processing picture, made the first time it is needed. */
+static SDL_GPUTexture *post_tex(SDL_GPUTexture **t, unsigned w, unsigned h)
+{
+    if (!*t && !s_lost) {
+        *t = make_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                          SDL_GPU_TEXTUREUSAGE_COLOR_TARGET |
+                          SDL_GPU_TEXTUREUSAGE_SAMPLER, w ? w : 1, h ? h : 1, 1);
+        if (!*t)
+            VGL_LOG_CAPPED(3, "gpu: cannot allocate a %ux%u post-processing "
+                              "picture: %s", w, h, SDL_GetError());
+    }
+    return *t;
+}
+
+/* [graphics] colour_grading: contrast, saturation and a tint. */
+static void grade_params(ps_data_t *ps)
+{
+    static const float k[4][5] = {
+        { 0.0f,  0.0f,  1.0f,  1.0f,  1.0f  },
+        { 1.10f, 1.28f, 1.0f,  1.0f,  1.0f  },  /* vivid */
+        { 1.06f, 1.12f, 1.06f, 1.0f,  0.90f },  /* warm  */
+        { 1.06f, 1.06f, 0.92f, 1.0f,  1.08f },  /* cool  */
+    };
+    int g = vgl_cfg.grade;
+    unsigned j;
+
+    for (j = 0; j < 2; j++)
+        memcpy(&ps->u[1][j], &k[g][j], 4);
+    for (j = 0; j < 3; j++)
+        memcpy(&ps->u[2][j], &k[g][2 + j], 4);
+}
+
+/* The scene, rw x rh from the target's raster rectangle, into pre through
+ * whichever of anti-aliasing, bloom and grading are on. 0 when none is
+ * (or none can run): the caller copies it as it is. */
+static int post_scene(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *pre,
+                      int rw, int rh)
+{
+    int aa = vgl_cfg.antialias && s_aa_pipe;
+    int bloom = vgl_cfg.bloom && s_bloom_down_pipe && s_bloom_blur_pipe &&
+                s_post_final_pipe;
+    int grade = vgl_cfg.grade && s_post_final_pipe;
+    unsigned bw = (unsigned)(rw + 3) / 4u, bh = (unsigned)(rh + 3) / 4u;
+    SDL_GPUTexture *cur, *src[2];
+    ps_data_t ps;
+    float f;
+
+    if (!s_layered || s_lost || (!aa && !bloom && !grade))
+        return 0;
+    if (!post_tex(&s_post[0], (unsigned)rw, (unsigned)rh) ||
+        ((aa && (bloom || grade)) &&
+         !post_tex(&s_post[1], (unsigned)rw, (unsigned)rh)) ||
+        (bloom && (!post_tex(&s_bloom_tex[0], bw, bh) ||
+                   !post_tex(&s_bloom_tex[1], bw, bh))))
+        return 0;
+    blit(cmd, s_color[0], s_rx * s_scale, s_ry * s_scale, rw, rh,
+         s_post[0], 0, 0, rw, rh, SDL_GPU_LOADOP_DONT_CARE,
+         SDL_GPU_FILTER_NEAREST);
+    cur = s_post[0];
+    memset(&ps, 0, sizeof ps);
+    ps.u[0][0] = (unsigned)rw;
+    ps.u[0][1] = (unsigned)rh;
+    if (aa) {
+        SDL_GPUTexture *dst = (bloom || grade) ? s_post[1] : pre;
+        layer_quadn(dst, SDL_GPU_LOADOP_DONT_CARE, NULL, s_aa_pipe, &cur, 1,
+                    &ps, NULL);
+        if (dst == pre)
+            return 1;
+        cur = dst;
+    }
+    if (bloom) {
+        static const float threshold[4] = { 1.0f, 0.78f, 0.70f, 0.60f };
+        ps_data_t b;
+
+        memset(&b, 0, sizeof b);
+        b.u[0][0] = (unsigned)rw;
+        b.u[0][1] = (unsigned)rh;
+        memcpy(&b.u[0][2], &threshold[vgl_cfg.bloom], 4);
+        layer_quadn(s_bloom_tex[0], SDL_GPU_LOADOP_DONT_CARE, NULL,
+                    s_bloom_down_pipe, &cur, 1, &b, NULL);
+        b.u[0][0] = bw;
+        b.u[0][1] = bh;
+        b.u[0][2] = 0;
+        layer_quadn(s_bloom_tex[1], SDL_GPU_LOADOP_DONT_CARE, NULL,
+                    s_bloom_blur_pipe, &s_bloom_tex[0], 1, &b, NULL);
+        b.u[0][2] = 1;
+        layer_quadn(s_bloom_tex[0], SDL_GPU_LOADOP_DONT_CARE, NULL,
+                    s_bloom_blur_pipe, &s_bloom_tex[1], 1, &b, NULL);
+    }
+    {
+        static const float amount[4] = { 0.0f, 0.45f, 0.8f, 1.3f };
+        f = bloom ? amount[vgl_cfg.bloom] : 0.0f;
+    }
+    memcpy(&ps.u[0][2], &f, 4);
+    ps.u[0][3] = bw;
+    ps.u[1][2] = bh;
+    if (grade)
+        grade_params(&ps);
+    src[0] = cur;
+    src[1] = bloom ? s_bloom_tex[0] : cur;
+    layer_quadn(pre, SDL_GPU_LOADOP_DONT_CARE, NULL, s_post_final_pipe, src, 2,
+                &ps, NULL);
+    return 1;
+}
+
 static void prepare_display(SDL_GPUCommandBuffer *cmd)
 {
     SDL_GPUTexture *pre = gamma_source();
@@ -1958,9 +2187,13 @@ static void prepare_display(SDL_GPUCommandBuffer *cmd)
      * then overwrite only undrawn margins with their nearest valid
      * row/column. The display seam is hidden without altering LFB readback
      * or conformance captures. */
-    blit(cmd, s_color[0], s_rx * s_scale, s_ry * s_scale, rw, rh,
-         pre, 0, 0, rw, rh, SDL_GPU_LOADOP_DONT_CARE,
-         SDL_GPU_FILTER_NEAREST);
+    /* The scene through anti-aliasing, bloom and grading into pre; the 2D
+     * layer goes over it after, untouched by them. */
+    if (!post_scene(cmd, pre, rw, rh)) {
+        blit(cmd, s_color[0], s_rx * s_scale, s_ry * s_scale, rw, rh,
+             pre, 0, 0, rw, rh, SDL_GPU_LOADOP_DONT_CARE,
+             SDL_GPU_FILTER_NEAREST);
+    }
     if (layer_used(0))
         layer_compose(0, pre, s_rx * s_scale, s_ry * s_scale);
     if (vy0 > 0)
@@ -2082,6 +2315,8 @@ static void present_frame(void)
     if (vgl_present_layout(borderless_fullscreen(), s_rw, s_rh, (int)cw,
                            (int)ch, bezel_ready(), &pic, &canvas))
         bezel_present(swap, cw, ch, &pic, &canvas);
+    else if (crt_pipeline())
+        crt_present(swap, cw, ch, &pic);
     else
         blit(cmd, s_display, 0, 0, s_rw * s_scale, s_rh * s_scale,
              swap, pic.x, pic.y, pic.w, pic.h, SDL_GPU_LOADOP_CLEAR,
@@ -2383,7 +2618,7 @@ void vgl_gpu_upload_lfb(int buffer, const uint32_t *rgba_masked, int w, int h)
     if (!s_open || s_lost || !rgba_masked || w != s_w || h != s_h ||
         buffer < 0 || buffer > 1) return;
     flush_batch();
-    if (s_scale > 1) {
+    if (s_layered) {
         /* Above 1x a written LFB pixel is 2D: it goes over the layer. */
         run_commit();
         if (!queue_rgba(s_lfb_tex, 0, s_w, s_h, rgba_masked)) return;
