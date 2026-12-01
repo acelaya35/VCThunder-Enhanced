@@ -2607,7 +2607,8 @@ static int setting_inert(unsigned index)
     renderer = model_value("graphics", "vcglide_renderer");
     if (!strcmp(d->key, "vcglide_threads"))
         return !_stricmp(renderer, "gpu");
-    if (!strcmp(d->key, "render_scale") || !strcmp(d->key, "vsync"))
+    if (!strcmp(d->key, "render_scale") || !strcmp(d->key, "vsync") ||
+        !strcmp(d->key, "anisotropy"))
         return !_stricmp(renderer, "cpu");
     if (!strcmp(d->key, "texmag") || !strcmp(d->key, "upscale_2d"))
         return !_stricmp(renderer, "cpu") ||
@@ -2721,6 +2722,27 @@ static int slider_clamp(unsigned index, unsigned long v)
     return (int)v;
 }
 
+/* A SLIDER OF A FEW STEPS: [graphics] anisotropy is Off, 2x, 4x, 8x or 16x,
+ * so its trackbar runs over the steps 0..4 and step k is the value 1 << k
+ * (1 being off). The file keeps the value; one between steps is shown at the
+ * step below it. */
+#define POW2_STEPS 4
+
+static int slider_pow2(unsigned index)
+{
+    return !strcmp(k_settings[index].section, "graphics") &&
+           !strcmp(k_settings[index].key, "anisotropy");
+}
+
+static int pow2_step(unsigned v)
+{
+    int k = 0;
+
+    while (k < POW2_STEPS && (1u << (k + 1)) <= v)
+        k++;
+    return k;
+}
+
 /* Where the model's value sits; the default when the text is not a number. */
 static int slider_model_pos(unsigned index)
 {
@@ -2729,6 +2751,8 @@ static int slider_model_pos(unsigned index)
     if (!ini_parse_uint(model_slot(index), 0, 0xFFFFFFFFu, &v) &&
         !ini_parse_uint(k_settings[index].fallback, 0, 0xFFFFFFFFu, &v))
         v = (unsigned)k_settings[index].minimum;
+    if (slider_pow2(index))
+        return pow2_step(v);
     return slider_clamp(index, v);
 }
 
@@ -2755,6 +2779,11 @@ static void slider_text(unsigned index, int pos, char *right, size_t size)
     } else if (!strcmp(d->key, "rumble_agc_percent") &&
                pos == (int)d->minimum) {
         snprintf(right, size, "Off");
+    } else if (slider_pow2(index)) {
+        if (pos <= 0)
+            snprintf(right, size, "Off");
+        else
+            snprintf(right, size, "%ux", 1u << pos);
     } else if (!strcmp(d->key, "vcglide_threads") && pos == 0) {
         snprintf(right, size, "Automatic");
     } else {
@@ -2903,15 +2932,25 @@ static HWND render_slider(unsigned index, int x, int y, int w)
     bar = make_control(0, TRACKBAR_CLASSA, "",
                        TBS_HORZ | TBS_BOTTOM | WS_TABSTOP, x + left_w, y,
                        bar_w, CTRL_H, s_page, IDC_SETTING_BASE + (int)index);
-    SendMessage(bar, TBM_SETRANGEMIN, FALSE, (LPARAM)d->minimum);
-    SendMessage(bar, TBM_SETRANGEMAX, FALSE, (LPARAM)slider_max(index));
+    if (slider_pow2(index)) {
+        SendMessage(bar, TBM_SETRANGEMIN, FALSE, 0);
+        SendMessage(bar, TBM_SETRANGEMAX, FALSE, POW2_STEPS);
+        range = POW2_STEPS;
+    } else {
+        SendMessage(bar, TBM_SETRANGEMIN, FALSE, (LPARAM)d->minimum);
+        SendMessage(bar, TBM_SETRANGEMAX, FALSE, (LPARAM)slider_max(index));
+    }
     SendMessage(bar, TBM_SETLINESIZE, 0, 1);
     SendMessage(bar, TBM_SETPAGESIZE, 0, range > 100 ? 10 : range > 20 ? 5 : 1);
     /* The mark is the default, except on the balance, where the one point
      * that means something is the middle: neither side turned down. */
     if (balance)
         SendMessage(bar, TBM_SETTIC, 0, 50);
-    else if (ini_parse_uint(d->fallback, (unsigned)d->minimum,
+    else if (slider_pow2(index)) {
+        if (ini_parse_uint(d->fallback, 0, 0xFFFFFFFFu, &def) &&
+            pow2_step(def) > 0 && pow2_step(def) < POW2_STEPS)
+            SendMessage(bar, TBM_SETTIC, 0, (LPARAM)pow2_step(def));
+    } else if (ini_parse_uint(d->fallback, (unsigned)d->minimum,
                             (unsigned)d->maximum, &def) &&
              def > d->minimum && def < slider_max(index))
         SendMessage(bar, TBM_SETTIC, 0, (LPARAM)def);
@@ -3904,7 +3943,8 @@ static void pull_page(void)
             int pos = (int)SendMessage(c, TBM_GETPOS, 0, 0);
 
             if (pos != slider_model_pos(i))
-                snprintf(model_slot(i), INI_VALUE_CAP, "%d", pos);
+                snprintf(model_slot(i), INI_VALUE_CAP, "%d",
+                         slider_pow2(i) ? 1 << pos : pos);
         } else if (k_settings[i].type == ST_MHZ_UINT) {
             char mhz[INI_VALUE_CAP], *end;
             unsigned long value;

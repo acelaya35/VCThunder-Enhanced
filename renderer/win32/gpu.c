@@ -1302,6 +1302,10 @@ int vgl_gpu_open(void *caller_window, int w, int h, int raster_w, int raster_h,
     if (s_scale > 1)
         vgl_log(0, "gpu: 2D layer magnified by %s, 3D textures by %s",
                 vgl_cfg.upscale_2d, vgl_cfg.texmag);
+    vgl_log(0, "gpu: 3D textures filtered %s",
+            vgl_cfg.anisotropy > 1 ? "anisotropically" : "at Glide's own level");
+    if (vgl_cfg.anisotropy > 1)
+        vgl_log(0, "gpu: anisotropy %dx", vgl_cfg.anisotropy);
     return 1;
 }
 
@@ -1555,6 +1559,9 @@ static void fill_ps(ps_data_t *ps, int need_tex, int need_tmu1)
     }
     ps->u[18][2] = vgl.blend_rgb_src == VGL_BLEND_ONE &&
                    vgl.blend_rgb_dst == VGL_BLEND_ZERO;
+    /* [graphics] anisotropy: 1 keeps Glide's LOD exactly; FORCELOD, a
+     * diagnostic, wants the levels it names. */
+    ps->u[18][3] = vgl_opt.forcelod ? 1u : (unsigned)vgl_cfg.anisotropy;
     texture_uniform(ps, 0, 8); texture_uniform(ps, 1, 11);
     for (i = 0; i < 64; i++)
         ps->u[14 + i / 16][(i / 4) & 3] |=

@@ -961,6 +961,7 @@ typedef struct {
     char dongle[8];       /* auto | virtual | off: the key a title asks for */
     char upscale_2d[16];  /* bilinear | catmull_rom | fsr1, above 1x       */
     char texmag[16];      /* bilinear | catmull_rom: 3D textures, above 1x */
+    unsigned anisotropy;  /* 1 (off) .. 16: 3D textures seen edge-on */
     char frame_rate[4];   /* 30 | 60 | 120 | 240: 1, 3 or 7 in-betweens a tick */
     char vsync[8];        /* auto | off: tear-free presentation, or immediate */
     /* Which entry of the GAME'S OWN video-mode table _init3dfx_Init selects.

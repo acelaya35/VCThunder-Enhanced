@@ -209,7 +209,35 @@ float3 catmull_rom_tex(Texture2D t, SamplerState s, float2 uv, float2 size,
     return saturate(c);
 }
 
-TexResult sample_unit(uint unit, float2 st, float lod, bool flat)
+/* [graphics] anisotropy. Glide takes its level from the largest texture
+ * step of either screen axis, so a surface seen edge-on -- the track ahead --
+ * is drawn from a level as coarse as its long step asks for. With taps > 1
+ * the level is taken that many times finer and that many samples are spread
+ * along the long step instead, the footprint the pixel covers. The level a
+ * unit holds, its parity and the blend between the two units' halves of a
+ * chain are all still chosen from that one LOD. */
+struct Aniso { float2 axis; uint taps; float shift; };
+
+Aniso aniso_for(float2 dxv, float2 dyv, uint most, bool flat)
+{
+    Aniso a;
+    float lx = length(dxv), ly = length(dyv);
+    float major = max(lx, ly), minor = min(lx, ly);
+    a.axis = lx >= ly ? dxv : dyv;
+    a.taps = 1;
+    a.shift = 0.0;
+    if (most > 1 && !flat && minor > 0.0) {
+        float n = min(major / minor, float(most));
+        if (n > 1.0) {
+            a.taps = min(uint(ceil(n)), most);
+            a.shift = log2(n);
+        }
+    }
+    return a;
+}
+
+
+TexResult sample_unit_a(uint unit, float2 st, float lod, bool flat, Aniso an)
 {
     TexResult r;
     uint base = unit == 0 ? 8 : 11;
@@ -235,15 +263,27 @@ TexResult sample_unit(uint unit, float2 st, float lod, bool flat)
         want = want - large + shift;
         mip = clamp(round(want), 0.0, chosen);
     }
-    float4 c = unit == 0 ? tex0.SampleLevel(smp0, uv, mip)
-                         : tex1.SampleLevel(smp1, uv, mip);
+    float4 c = 0.0;
+    if (an.taps > 1) {
+        float2 step = an.axis / float2(max(b.z, 1u), max(b.w, 1u));
+        float inv = 1.0 / float(an.taps);
+        for (uint k = 0; k < an.taps; ++k) {
+            float2 o = step * ((float(k) + 0.5) * inv - 0.5);
+            c += unit == 0 ? tex0.SampleLevel(smp0, uv + o, mip)
+                           : tex1.SampleLevel(smp1, uv + o, mip);
+        }
+        c *= inv;
+    } else {
+        c = unit == 0 ? tex0.SampleLevel(smp0, uv, mip)
+                      : tex1.SampleLevel(smp1, uv, mip);
+    }
     /* Magnified 3D only, and only its colour: alpha stays bilinear, so
      * coverage, the alpha test and blending see what they saw. The weight
      * rises from bilinear at 1:1 to Catmull-Rom at 2x, so no contour marks
      * where a surface crosses 1:1. Flat-w primitives are 2D and keep their
      * texels; the 2D layer has its own magnifier. */
     float m = mip - want;
-    if (pd[base + 2].y != 0 && !flat && m > 0.0) {
+    if (pd[base + 2].y != 0 && !flat && m > 0.0 && an.taps == 1) {
         uint mw, mh, mlevels;
         if (unit == 0) tex0.GetDimensions(uint(mip), mw, mh, mlevels);
         else           tex1.GetDimensions(uint(mip), mw, mh, mlevels);
@@ -327,10 +367,15 @@ MainPSOut main_ps(MainOut i)
             footprint = max(footprint, max(abs(dyv.x), abs(dyv.y)));
         float lod = log2(max(footprint, 1.0e-20));
         bool flat = ddx(i.oow) == 0.0 && ddy(i.oow) == 0.0;
-        TexResult t0 = sample_unit(0, st0, lod, flat);
+        Aniso an0 = aniso_for(dxv, dyv, pd[18].w, flat);
+        lod -= an0.shift;
+        TexResult t0 = sample_unit_a(0, st0, lod, flat, an0);
         if (f0.y != 0) {
             float2 st1 = i.stw.zw * invw;
-            TexResult t1 = sample_unit(1, st1, lod, flat);
+            Aniso an1 = an0;
+            an1.axis = ddx(st1);
+            if (length(ddy(st1)) > length(an1.axis)) an1.axis = ddy(st1);
+            TexResult t1 = sample_unit_a(1, st1, lod, flat, an1);
             /* Inside the chain: the measured plain fractional LOD. Past
              * either end the answer is one present level outright, and which
              * unit carries it is a parity question; this weight is 0 for the

@@ -147,7 +147,14 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
 - `texmag` is how 3D textures are drawn where they are stretched, which at `render_scale` 3 is
   most of the 3D: `bilinear` (as the cabinet) or `catmull_rom` (sharper, rounder texels; the
   default). Above `render_scale` 1 only.
-- The launcher shows those two as on/off boxes, where off is `bilinear` and on is `catmull_rom`;
+- `anisotropy` keeps 3D textures sharp where a surface is seen edge-on, the track ahead above
+  all. Glide takes a texture's level from its longest step across a pixel, which blurs such a
+  surface; with `2`..`16` the GPU takes a level up to that many times finer and that many samples
+  along the long step. `8` is the default; `1` draws it as the cabinet. The launcher's Anisotropic
+  Filtering slider has the steps Off, 2x, 4x, 8x and 16x. GPU only, at any
+  `render_scale`.
+- The launcher shows `upscale_2d` and `texmag` as on/off boxes, where off is `bilinear` and on is
+  `catmull_rom`;
   *Show advanced settings* turns them back into the full choice, `fsr1` included.
 - `bezel` frames the picture with bezel art: a PNG with a transparent screen hole, the kind made
   for MAME and RetroArch at 1920x1080. **Off by default.** The launcher's Graphics page has a
@@ -546,6 +553,7 @@ trims (§4.3.1).
 | `render_scale` | `1` | 1..8, GPU only |
 | `upscale_2d` | `catmull_rom` | `bilinear` \| `catmull_rom` \| `fsr1`; above `render_scale` 1 (§3.2) |
 | `texmag` | `catmull_rom` | `bilinear` \| `catmull_rom`; 3D textures above `render_scale` 1 (§3.2) |
+| `anisotropy` | `8` | 1..16; 1 is off. 3D textures seen edge-on, GPU only (§3.2) |
 | `lod_distance` | `100` | 100..500 %: each mesh keeps its detail that much further away; 500 never lowers it. Hydro and Offroad; picture only, never the race |
 | `fog_distance` | `100` | 100..300 %: the fog closes in that much further away, in every renderer. It shows more of each course, and can show where a course stops being drawn |
 | `boost_effect` | `off` | `off` \| `subtle` \| `normal` \| `intense`: while boosting, Hydro's view widens 6, 12 or 18 degrees (Offroad widens its own with speed), and in both games the sound muffles as a boost goes on, fully after 20 s of it |

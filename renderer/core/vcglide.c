@@ -354,6 +354,9 @@ void vgl_init(void)
     vgl_cfg.render_scale   = (int)cfg_num("VCGLIDE_RENDER_SCALE", 1);
     if (vgl_cfg.render_scale < 1) vgl_cfg.render_scale = 1;
     if (vgl_cfg.render_scale > 8) vgl_cfg.render_scale = 8;
+    vgl_cfg.anisotropy     = (int)cfg_num("VCGLIDE_ANISOTROPY", 1);
+    if (vgl_cfg.anisotropy < 1) vgl_cfg.anisotropy = 1;
+    if (vgl_cfg.anisotropy > 16) vgl_cfg.anisotropy = 16;
     vgl_cfg.fog_distance   = (int)cfg_num("VCGLIDE_FOG_DISTANCE", 100);
     if (vgl_cfg.fog_distance < 100) vgl_cfg.fog_distance = 100;
     if (vgl_cfg.fog_distance > 300) vgl_cfg.fog_distance = 300;

@@ -115,6 +115,13 @@ SETTING("graphics", "texmag",
              SF_UNSHIPPED | SF_TOGGLE, WARNING_NONE,
              "Smooths the 3D picture's textures when the 3D scale is above 1x. Off "
              "is a plain stretch."))
+SETTING("graphics", "anisotropy",
+        STORE(VCT_STORE_UINT, anisotropy, "8", NULL, 1, 16),
+        SHOW(GROUP_GFX_PICTURE, "Anisotropic Filtering", ST_UINT,
+             SF_UNSHIPPED | SF_SLIDER, WARNING_NONE,
+             "Keeps the track ahead and other surfaces seen edge-on sharp "
+             "instead of blurring them. Off draws them as the arcade did. "
+             "Graphics card only."))
 SETTING("graphics", "upscale_2d",
         STORE(VCT_STORE_ENUM, upscale_2d, "catmull_rom", "bilinear|catmull_rom|fsr1",
               0, 0),

@@ -551,6 +551,8 @@ static void vcglide_configure(void)
     SetEnvironmentVariableA("VCGLIDE_ASPECT", g_cfg.aspect);
     SetEnvironmentVariableA("VCGLIDE_UPSCALE_2D", g_cfg.upscale_2d);
     SetEnvironmentVariableA("VCGLIDE_TEXMAG", g_cfg.texmag);
+    snprintf(n, sizeof n, "%u", g_cfg.anisotropy ? g_cfg.anisotropy : 1);
+    SetEnvironmentVariableA("VCGLIDE_ANISOTROPY", n);
     SetEnvironmentVariableA("VCGLIDE_VSYNC", g_cfg.vsync);
     snprintf(n, sizeof n, "%u", g_cfg.render_scale > 0 ? g_cfg.render_scale : 1);
     SetEnvironmentVariableA("VCGLIDE_RENDER_SCALE", n);
