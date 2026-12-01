@@ -248,10 +248,16 @@ static int class_for(const vgl_tmu_t *u, uint64_t *key_out)
  * white stand-in, whose early returns leave s_bound_tex at the texture
  * before. */
 static int s_unit_cls[2];
+static uint64_t s_unit_key[2];
 
 int texture_class(int tmu)
 {
     return s_unit_cls[tmu & 1];
+}
+
+uint64_t texture_class_key(int tmu)
+{
+    return s_unit_key[tmu & 1];
 }
 
 /* F10's log: each texture once, with where it was first drawn, so a
@@ -326,6 +332,7 @@ SDL_GPUTexture *texture_for(int tmu)
     const tex_cache_t *e = s_bound_tex[tmu];
 
     s_unit_cls[tmu & 1] = t != s_white && e && e->texture == t ? e->cls : 0;
+    s_unit_key[tmu & 1] = s_unit_cls[tmu & 1] ? e->cls_key : 0;
     return t;
 }
 

@@ -368,6 +368,7 @@ void vgl_init(void)
     vgl_cfg.material       = cfg_num("VCGLIDE_MATERIAL", 0) != 0;
     vgl_cfg.water          = cfg_num("VCGLIDE_WATER", 0) != 0;
     vgl_cfg.props          = (int)cfg_num("VCGLIDE_PROPS", 0);
+    vgl_cfg.lights         = cfg_num("VCGLIDE_LIGHTS", 0) != 0;
     if (vgl_cfg.props > 200) vgl_cfg.props = 200;
     {
         /* [graphics] water_red, _green, _blue and _clarity, in percent. */

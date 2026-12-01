@@ -573,6 +573,8 @@ static void vcglide_configure(void)
         SetEnvironmentVariableA("VCGLIDE_WATER_LOOK", wv);
         snprintf(wv, sizeof wv, "%u", g_cfg.prop_density);
         SetEnvironmentVariableA("VCGLIDE_PROPS", wv);
+        SetEnvironmentVariableA("VCGLIDE_LIGHTS",
+                                g_cfg.glowing_lights ? "1" : "0");
     }
     SetEnvironmentVariableA("VCGLIDE_SHAFTS",
                             !strcmp(g_cfg.sun_shafts, "subtle") ? "1" :
@@ -688,6 +690,20 @@ void glide_prop_texture(int id, int w, int h, const uint8_t *rgba)
     fn = (tex_fn)(void *)GetProcAddress(s_glide, "vglSetPropTexture@16");
     if (fn)
         fn(id, w, h, rgba);
+}
+
+void glide_set_emissive(uint64_t key, int w, int h, const uint8_t *rgba)
+{
+    typedef void (__stdcall *em_fn)(uint32_t, uint32_t, int, int, const void *);
+    static em_fn fn;
+    static int looked;
+
+    if (!looked && s_glide) {
+        looked = 1;
+        fn = (em_fn)(void *)GetProcAddress(s_glide, "vglSetEmissive@20");
+    }
+    if (fn)
+        fn((uint32_t)key, (uint32_t)(key >> 32), w, h, rgba);
 }
 
 void glide_speed_blur(int permille)

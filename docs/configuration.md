@@ -179,6 +179,13 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   `water_blue` (50..150%, 100 by default) tint its colour, and `water_clarity` (25..250%, 100
   by default; "Water transparency") sets how much of the riverbed shows: higher sees deeper and
   reflects less.
+- `glowing_lights` (`true` or `false`, off by default; the launcher's **Glowing lights**) makes
+  Hydro's lights give off light: the boats' boost flames, the red and blue boost pickups, the
+  ramps, the orange, blue and red turn signs, the checkpoint buoys, and lava (geysers, falls and
+  the cracks in the cave walls). Their bright parts glow (and bloom, where `bloom` is on), and
+  each frame they are gathered by place into up to 16 lights, each the colour of its own texture
+  where it is drawn, that light the surfaces near them. Placed in the world from the game's
+  camera. GPU only.
 - `prop_density` (0..200%, 0 by default, which is none; the launcher's **Prop density** slider)
   stands 3D props on Hydro's ground: palm trees, bushes and ground cover (ferns, broad-leaved
   plants and grass tufts) on the grass, boulders on the sand and
@@ -612,6 +619,7 @@ trims (§4.3.1).
 | `sun_shafts` | `off` | `off` \| `subtle` \| `strong`; rays from the sun and bright sky, GPU only (§3.2) |
 | `material_lighting` | `false` | `true` \| `false`; bumps and highlights from each texture, lit by the sun, GPU only (§3.2) |
 | `water_effects` | `false` | `true` \| `false`; clear water over a riverbed, and moving waterfalls, Hydro only, GPU only (§3.2) |
+| `glowing_lights` | `false` | `true` \| `false`; boost flames, pickups, ramps, signs, buoys and lava light what is near, Hydro only, GPU only (§3.2) |
 | `prop_density` | `0` | 0..200, %; palm trees, bushes, boulders and vines on Hydro's ground, GPU only (§3.2) |
 | `water_red` | `100` | 50..150, %; Enhanced Water's red (§3.2) |
 | `water_green` | `100` | 50..150, %; Enhanced Water's green (§3.2) |

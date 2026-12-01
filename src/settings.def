@@ -153,6 +153,13 @@ SETTING("graphics", "water_effects",
              "Clear water over a riverbed of sand and boulders, with "
              "caustics and sky reflections, and falling water on the "
              "waterfalls. Hydro Thunder only; graphics card only."))
+SETTING("graphics", "glowing_lights",
+        STORE(VCT_STORE_BOOL, glowing_lights, "false", NULL, 0, 0),
+        SHOW(GROUP_GFX_PICTURE, "Glowing lights", ST_BOOL, SF_UNSHIPPED,
+             WARNING_NONE,
+             "Boost flames and pickups, ramps, turn signs, checkpoint buoys and "
+             "lava glow and light up what is around them. Hydro Thunder only; "
+             "graphics card only."))
 SETTING("graphics", "prop_density",
         STORE(VCT_STORE_UINT, prop_density, "0", NULL, 0, 200),
         SHOW(GROUP_GFX_PICTURE, "Prop density", ST_UINT,

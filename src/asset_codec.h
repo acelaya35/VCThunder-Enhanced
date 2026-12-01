@@ -210,7 +210,7 @@ void model_built_free(model_built_t *b);
 /* What a texture is a picture of, for the renderer's material effects; the
  * numbers are the renderer's VGL_MAT_*. */
 enum { MAT_NONE, MAT_WATER, MAT_WATERFALL, MAT_GRASS, MAT_SAND, MAT_ROCK,
-       MAT_COUNT };
+       MAT_EMISSIVE, MAT_COUNT };
 /* A guess from the largest level's RGBA: its colour (hue, saturation and
  * brightness, weighted by saturation), how rough it is, whether its detail
  * runs in vertical streaks, and whether it is a cut-out (then none). */

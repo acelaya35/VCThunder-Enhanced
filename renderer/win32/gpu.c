@@ -1747,6 +1747,241 @@ static float water_clock(void)
                        (double)hz.QuadPart, 3600.0);
 }
 
+/* ---- [graphics] glowing_lights ------------------------------------------
+ * Surfaces of the emissive class (the host names them: boost flames and
+ * pickups, ramps, turn signs, checkpoint buoys, lava) light what is around
+ * them. Each frame their triangles, rebuilt in the world, are gathered
+ * into lights by place, each the colour of its own texels where they are
+ * drawn (the host hands those over: vglSetEmissive); the next frame's
+ * surfaces are lit by the brightest 16 near the camera (pd[24..55]). */
+#define EMIT_TEX     128
+#define EMIT_CELLS   512
+#define EMIT_LIGHTS  16
+#define EMIT_CELL    60.0f
+#define EMIT_REACH   2500.0f
+
+typedef struct { uint64_t key; int w, h; const uint8_t *px; } emit_tex_t;
+static emit_tex_t s_emit_tex[EMIT_TEX];
+static int s_nemit_tex;
+
+typedef struct { int ix, iy, iz; double w, p[3], c[3]; } emit_cell_t;
+static emit_cell_t s_emit_cell[EMIT_CELLS];
+static int s_nemit_cell;
+
+static float s_light[EMIT_LIGHTS][8];   /* x y z radius, r g b, 0          */
+static int s_nlight;
+
+void __stdcall vglSetEmissive(uint32_t key_lo, uint32_t key_hi, int w, int h,
+                              const void *rgba)
+{
+    uint64_t key = (uint64_t)key_hi << 32 | key_lo;
+    uint8_t *px;
+    int i;
+
+    if (!key || w <= 0 || h <= 0 || w > 1024 || h > 1024 || !rgba ||
+        s_nemit_tex >= EMIT_TEX)
+        return;
+    for (i = 0; i < s_nemit_tex; i++)
+        if (s_emit_tex[i].key == key)
+            return;
+    if (!(px = (uint8_t *)malloc((size_t)w * h * 4)))
+        return;
+    memcpy(px, rgba, (size_t)w * h * 4);
+    s_emit_tex[s_nemit_tex].key = key;
+    s_emit_tex[s_nemit_tex].w = w;
+    s_emit_tex[s_nemit_tex].h = h;
+    s_emit_tex[s_nemit_tex].px = px;
+    s_nemit_tex++;
+}
+
+static const emit_tex_t *emit_tex_for(uint64_t key)
+{
+    int i;
+
+    for (i = 0; key && i < s_nemit_tex; i++)
+        if (s_emit_tex[i].key == key)
+            return &s_emit_tex[i];
+    return NULL;
+}
+
+/* An emissive triangle: its light, by its world place, area and colour. */
+static void emit_tri(const float *const v[3], const ps_data_t *ps)
+{
+    const float *c = s_cam_src;
+    int unit = vgl.tmu[0].c_func == VGL_CF_SCALE_OTHER ? 1 : 0;
+    const emit_tex_t *t = emit_tex_for(texture_class_key(unit));
+    const vgl_tmu_t *u = &vgl.tmu[unit];
+    float f = water_focal(), P[3][3], e1[3], e2[3], n[3], area, rgb[3] = { 0 };
+    float cx = (float)s_rx + (float)s_rw * 0.5f;
+    float cy = (float)s_ry + (float)s_rh * 0.5f, lum, wsum = 0.0f;
+    int i, k, cell, ix, iy, iz;
+
+    (void)ps;
+    if (!t || !c || u->lod_w[0] <= 0 || u->lod_h[0] <= 0)
+        return;
+    for (i = 0; i < 3; i++) {
+        float w = v[i][8] > 0.0f ? 1.0f / v[i][8] : 0.0f;
+        float y = vgl.origin_lower_left ? (float)vgl.h - v[i][1] : v[i][1];
+        float cv[3];
+
+        if (w <= 0.0f)
+            return;
+        cv[0] = (v[i][0] - cx) * (w / f) * s_w_scale;
+        cv[1] = -(y - cy) * (w / f) * s_w_scale;
+        cv[2] = w * s_w_scale;
+        for (k = 0; k < 3; k++)
+            P[i][k] = c[21 + k] + cv[0] * c[12 + k] + cv[1] * c[15 + k] +
+                      cv[2] * c[18 + k];
+    }
+    /* Its colour: the texels under its corners and middle, the bright ones
+     * counting most. */
+    for (i = 0; i < 4; i++) {
+        float s0 = 0.0f, t0 = 0.0f, uu, vv, r, g, b, l;
+        int x, y, j;
+
+        for (j = 0; j < 3; j++) {
+            int sj = i < 3 ? (j == i) : 1;
+            float wv = v[j][8] > 0.0f ? 1.0f / v[j][8] : 0.0f;
+            float sw = unit ? v[j][12] : v[j][9], tw = unit ? v[j][13] : v[j][10];
+
+            if (sj) {
+                s0 += sw * wv;
+                t0 += tw * wv;
+            }
+        }
+        if (i == 3) { s0 /= 3.0f; t0 /= 3.0f; }
+        uu = s0 / (float)u->lod_w[0];
+        vv = t0 / (float)u->lod_h[0];
+        uu -= floorf(uu); vv -= floorf(vv);
+        x = (int)(uu * (float)t->w); y = (int)(vv * (float)t->h);
+        if (x >= t->w) x = t->w - 1;
+        if (y >= t->h) y = t->h - 1;
+        r = t->px[(y * t->w + x) * 4 + 0] / 255.0f;
+        g = t->px[(y * t->w + x) * 4 + 1] / 255.0f;
+        b = t->px[(y * t->w + x) * 4 + 2] / 255.0f;
+        l = (0.299f * r + 0.587f * g + 0.114f * b) *
+            (t->px[(y * t->w + x) * 4 + 3] / 255.0f);
+        l = l * l;
+        rgb[0] += r * l; rgb[1] += g * l; rgb[2] += b * l;
+        wsum += l;
+    }
+    if (wsum < 0.04f)
+        return;                         /* the dark parts give no light   */
+    lum = wsum / 4.0f;
+    for (k = 0; k < 3; k++) {
+        e1[k] = P[1][k] - P[0][k];
+        e2[k] = P[2][k] - P[0][k];
+    }
+    n[0] = e1[1] * e2[2] - e1[2] * e2[1];
+    n[1] = e1[2] * e2[0] - e1[0] * e2[2];
+    n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+    area = 0.5f * sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (!(area > 0.0f) || area > 1.0e6f)
+        return;
+    ix = (int)floorf((P[0][0] + P[1][0] + P[2][0]) / 3.0f / EMIT_CELL);
+    iy = (int)floorf((P[0][1] + P[1][1] + P[2][1]) / 3.0f / EMIT_CELL);
+    iz = (int)floorf((P[0][2] + P[1][2] + P[2][2]) / 3.0f / EMIT_CELL);
+    for (cell = 0; cell < s_nemit_cell; cell++)
+        if (s_emit_cell[cell].ix == ix && s_emit_cell[cell].iy == iy &&
+            s_emit_cell[cell].iz == iz)
+            break;
+    if (cell == s_nemit_cell) {
+        if (s_nemit_cell >= EMIT_CELLS)
+            return;
+        memset(&s_emit_cell[cell], 0, sizeof s_emit_cell[cell]);
+        s_emit_cell[cell].ix = ix; s_emit_cell[cell].iy = iy;
+        s_emit_cell[cell].iz = iz;
+        s_nemit_cell++;
+    }
+    {
+        double w = (double)area * lum;
+        emit_cell_t *e = &s_emit_cell[cell];
+
+        e->w += w;
+        for (k = 0; k < 3; k++) {
+            e->p[k] += w * (P[0][k] + P[1][k] + P[2][k]) / 3.0;
+            e->c[k] += w * rgb[k] / wsum;
+        }
+    }
+}
+
+/* At the frame's end: its cells merged into lights, the strongest near the
+ * camera kept for the next frame. */
+static void emit_frame(void)
+{
+    int i, j, k;
+
+    s_nlight = 0;
+    if (!s_cam_src) {
+        s_nemit_cell = 0;
+        return;
+    }
+    /* Strongest first; each absorbs the weaker within 150 units. */
+    for (i = 0; i < s_nemit_cell; i++)
+        for (j = i + 1; j < s_nemit_cell; j++)
+            if (s_emit_cell[j].w > s_emit_cell[i].w) {
+                emit_cell_t t = s_emit_cell[i];
+                s_emit_cell[i] = s_emit_cell[j];
+                s_emit_cell[j] = t;
+            }
+    for (i = 0; i < s_nemit_cell; i++) {
+        emit_cell_t *a = &s_emit_cell[i];
+
+        if (a->w <= 0.0)
+            continue;
+        for (j = i + 1; j < s_nemit_cell; j++) {
+            emit_cell_t *b = &s_emit_cell[j];
+            double d2 = 0.0;
+
+            if (b->w <= 0.0)
+                continue;
+            for (k = 0; k < 3; k++) {
+                double d = a->p[k] / a->w - b->p[k] / b->w;
+                d2 += d * d;
+            }
+            if (d2 < 150.0 * 150.0) {
+                a->w += b->w;
+                for (k = 0; k < 3; k++) {
+                    a->p[k] += b->p[k];
+                    a->c[k] += b->c[k];
+                }
+                b->w = 0.0;
+            }
+        }
+    }
+    for (i = 0; i < s_nemit_cell && s_nlight < EMIT_LIGHTS; i++) {
+        emit_cell_t *a = &s_emit_cell[i];
+        float p[3], col[3], mx, inten, d2 = 0.0f;
+
+        if (a->w <= 0.0)
+            continue;
+        for (k = 0; k < 3; k++) {
+            float d;
+
+            p[k] = (float)(a->p[k] / a->w);
+            col[k] = (float)(a->c[k] / a->w);
+            d = p[k] - s_cam_src[21 + k];
+            d2 += d * d;
+        }
+        if (d2 > EMIT_REACH * EMIT_REACH)
+            continue;
+        mx = fmaxf(col[0], fmaxf(col[1], col[2]));
+        if (!(mx > 0.0f))
+            continue;
+        inten = sqrtf((float)a->w) / 25.0f;
+        if (inten < 0.25f) inten = 0.25f;
+        if (inten > 3.0f) inten = 3.0f;
+        for (k = 0; k < 3; k++) {
+            s_light[s_nlight][k] = p[k];
+            s_light[s_nlight][4 + k] = col[k] / mx * inten;
+        }
+        s_light[s_nlight][3] = 90.0f + 70.0f * inten;
+        s_light[s_nlight][7] = 0.0f;
+        s_nlight++;
+    }
+    s_nemit_cell = 0;
+}
+
 static void fill_ps(ps_data_t *ps, int need_tex, int need_tmu1)
 {
     int i;
@@ -1788,7 +2023,7 @@ static void fill_ps(ps_data_t *ps, int need_tex, int need_tmu1)
     /* [graphics] material_lighting: the picture's centre and focal length
      * in target pixels, and the light: toward the game's sun where it has
      * shown one, else from above and behind the camera. */
-    if ((vgl_cfg.material || vgl_cfg.water) && need_tex) {
+    if ((vgl_cfg.material || vgl_cfg.water || vgl_cfg.lights) && need_tex) {
         float cx = (float)((s_rx * 2 + s_rw) * s_scale) * 0.5f;
         float cy = (float)((s_ry * 2 + s_rh) * s_scale) * 0.5f;
         float f = water_focal() * (float)s_scale, lx, ly, lz, n;
@@ -1833,7 +2068,7 @@ static void fill_ps(ps_data_t *ps, int need_tex, int need_tmu1)
         memcpy(&ps->u[20][0], &t, 4);
         ps->u[20][1] = (vgl_cfg.water ? 1u : 0u) |
                        (vgl_cfg.material ? 2u : 0u);
-        if (vgl_cfg.water && need_tex && s_cam_src) {
+        if ((vgl_cfg.water || vgl_cfg.lights) && need_tex && s_cam_src) {
             int r;
 
             for (r = 0; r < 3; r++) {
@@ -1847,6 +2082,16 @@ static void fill_ps(ps_data_t *ps, int need_tex, int need_tmu1)
                            (unsigned)vgl_cfg.water_look[2] << 16 |
                            (unsigned)vgl_cfg.water_look[3] << 24;
             ps->u[20][1] |= 4u;
+            /* [graphics] glowing_lights: the last frame's lights. */
+            if (vgl_cfg.lights) {
+                int l;
+
+                ps->u[20][1] |= 8u | ((unsigned)s_nlight << 8);
+                for (l = 0; l < s_nlight; l++) {
+                    memcpy(&ps->u[24 + l * 2][0], &s_light[l][0], 16);
+                    memcpy(&ps->u[25 + l * 2][0], &s_light[l][4], 16);
+                }
+            }
         }
     }
     if (s_class_view)
@@ -2430,6 +2675,9 @@ void vgl_gpu_draw_triangle(const float *a, const float *b, const float *c)
         scene_draws(vgl.draw_buffer);
     }
     build_vertices(vd, v, ps, s_scale);
+    if (vgl_cfg.lights && s_cam_src && !is2d &&
+        ((ps->u[19][0] >> 28) & 7u) == VGL_MAT_EMISSIVE)
+        emit_tri(v, ps);
     if (s_cam_src && !is2d && props_on()) {
         unsigned cls = (ps->u[19][0] >> 28) & 7u;
 
@@ -2802,7 +3050,7 @@ static void prepare_display(SDL_GPUCommandBuffer *cmd)
     int vx0 = s_vx0, vy0 = s_vy0, vx1 = s_vx1, vy1 = s_vy1;
     int rw = s_rw * s_scale, rh = s_rh * s_scale;
     /* The water's clock moves on with each frame; see water_clock(). */
-    if (vgl_cfg.water)
+    if (vgl_cfg.water || vgl_cfg.lights)
         s_draw_state.valid = 0;
     if (vx0 >= vx1 || vy0 >= vy1) {
         vx0 = vy0 = 0; vx1 = s_rw; vy1 = s_rh;
@@ -3067,6 +3315,8 @@ void vgl_gpu_swap(int interval)
     flush_batch();
     run_commit();
     props_draw();
+    if (vgl_cfg.lights)
+        emit_frame();
     end_pass();
     t = s_color[0]; s_color[0] = s_color[1]; s_color[1] = t;
     d = s_dirty[0]; s_dirty[0] = s_dirty[1]; s_dirty[1] = d;

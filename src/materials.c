@@ -131,6 +131,50 @@ static int level_key(const tex_info_t *t, const uint8_t *obj, size_t n,
     return 1;
 }
 
+/* What gives off light, by name: the boats' boost flames, the boost
+ * pickups, the ramps, the red, blue and orange turn signs, the checkpoint
+ * buoys, and lava (its geysers, falls, rocks and the cracks in the walls).
+ * A trailing '*' matches any rest. */
+static const char *const k_hydro_emissive[] = {
+    "TBFFIREBO*",                       /* boost flames                     */
+    "M_XHYDRBO11",                      /* boost pickups, red and blue      */
+    "M_XJUMPTP*",                       /* ramps                            */
+    "M_XARROWC12", "M_XARROWC13", "M_XARROWC14",   /* orange, blue, red    */
+    "M_XBYLGCP*",                       /* checkpoint buoys                 */
+    "MJFLAVA*", "TJFLAVA*", "TJTLAVA*", "T3WLAVA*",    /* lava             */
+    "TJFFIREFL*", "TPFFIREFL*",         /* the geysers' fire                */
+};
+
+static int emissive_name(const char *name)
+{
+    size_t i, n;
+
+    for (i = 0; i < sizeof k_hydro_emissive / sizeof k_hydro_emissive[0]; i++) {
+        n = strlen(k_hydro_emissive[i]);
+        if (k_hydro_emissive[i][n - 1] == '*'
+                ? !strncmp(name, k_hydro_emissive[i], n - 1)
+                : !strcmp(name, k_hydro_emissive[i]))
+            return 1;
+    }
+    return 0;
+}
+
+static void send_class(const tex_info_t *t, const uint8_t *obj, size_t n, int cls);
+
+/* An emissive texture: its class, and its texels, so the renderer can tell
+ * the colour of the light where a surface is drawn from it. */
+static void send_emissive(const tex_info_t *t, const uint8_t *obj, size_t n,
+                          const uint8_t *rgba)
+{
+    uint64_t key;
+    uint32_t lvl;
+
+    send_class(t, obj, n, MAT_EMISSIVE);
+    for (lvl = 0; lvl < 2; lvl++)
+        if (level_key(t, obj, n, lvl, &key))
+            glide_set_emissive(key, (int)t->w, (int)t->h, rgba);
+}
+
 static void send_class(const tex_info_t *t, const uint8_t *obj, size_t n, int cls)
 {
     uint64_t key;
@@ -167,7 +211,7 @@ static void sort_archive(const char *r2_path)
     DWORD got = 0;
     char root[MAX_PATH], path[MAX_PATH];
     FILE *report = NULL;
-    unsigned tally[MAT_COUNT] = { 0 }, sent = 0, cap = 0;
+    unsigned tally[MAT_COUNT] = { 0 }, sent = 0, cap = 0, emissive = 0;
 
     if (h == INVALID_HANDLE_VALUE)
         return;
@@ -205,6 +249,22 @@ static void sort_archive(const char *r2_path)
         r2_entry(dir + (size_t)i * R2_DIRENT_SIZE, &e);
         if ((e.name[0] != 'T' && e.name[0] != 'M') || !e.name[1])
             continue;
+        /* Lights, from whatever part of the game they belong to. */
+        if (emissive_name(e.name)) {
+            on = (size_t)e.size + 4;
+            if ((obj = read_at(h, e.off, on)) != NULL) {
+                if (tex_parse(obj, on, &t) &&
+                    (rgba = (uint8_t *)malloc((size_t)t.w * t.h * 4)) != NULL) {
+                    if (tex_decode(&t, obj, on, rgba)) {
+                        send_emissive(&t, obj, on, rgba);
+                        emissive++;
+                    }
+                    free(rgba);
+                }
+                free(obj);
+            }
+            continue;
+        }
         asset_place_r2(e.name, &pl);
         if (strcmp(pl.category, "tracks"))
             continue;
@@ -271,6 +331,7 @@ static void sort_archive(const char *r2_path)
          "%u grass, %u sand, %u rock, %u none; %u sent to the renderer",
          tally[MAT_WATER], tally[MAT_WATERFALL], tally[MAT_GRASS],
          tally[MAT_SAND], tally[MAT_ROCK], tally[MAT_NONE], sent);
+    LOGI("materials: %u textures give off light", emissive);
 }
 
 void materials_r2_opened(const char *path)

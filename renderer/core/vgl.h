@@ -401,7 +401,7 @@ uint64_t        vgl_hd_key(int format, int w, int h, const uint8_t *texels,
 unsigned        vgl_hd_count(void);
 /* Material classes (hd.c): what the host sorted a texture as. */
 enum { VGL_MAT_NONE, VGL_MAT_WATER, VGL_MAT_WATERFALL, VGL_MAT_GRASS,
-       VGL_MAT_SAND, VGL_MAT_ROCK, VGL_MAT_COUNT };
+       VGL_MAT_SAND, VGL_MAT_ROCK, VGL_MAT_EMISSIVE, VGL_MAT_COUNT };
 unsigned        vgl_class_count(void);
 int             vgl_class_find(uint64_t key);
 const vgl_hd_t *vgl_hd_find(uint64_t key);

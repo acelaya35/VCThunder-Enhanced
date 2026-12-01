@@ -27,7 +27,7 @@ cbuffer VSSurface : register(b1, space1)
 
 cbuffer PSData : register(b0, space3)
 {
-    uint4 pd[24];
+    uint4 pd[56];
 };
 
 Texture2D tex0 : register(t0, space2);
@@ -738,13 +738,20 @@ MainPSOut main_ps(MainOut i)
             else if (wcl == 2u)
                 tex = water_fall(tex, i.pos.xy, i.oow, time);
         }
+        /* [graphics] glowing_lights: an emissive surface's bright parts
+         * brighter, so they glow (and bloom, where it is on). */
+        if ((pd[20].y & 8u) != 0 && wcl == 6u) {
+            float l = dot(float3(tex.rgb), float3(0.299, 0.587, 0.114)) / 255.0;
+            tex.rgb = uint3(min(float3(tex.rgb) * (1.0 + 0.6 * smoothstep(0.3, 0.9, l)),
+                                255.0));
+        }
         /* F10: each class its own tint, over the texture's brightness. */
         if ((pd[19].x & 0x80000000u) != 0 && !flat) {
             static const float3 tint[8] = {
                 float3(0.5, 0.5, 0.5), float3(0.1, 0.35, 1.0),
                 float3(0.3, 1.0, 1.0), float3(0.15, 0.9, 0.15),
                 float3(1.0, 0.85, 0.2), float3(1.0, 0.2, 0.15),
-                float3(0.5, 0.5, 0.5), float3(0.5, 0.5, 0.5),
+                float3(1.0, 0.3, 1.0), float3(0.5, 0.5, 0.5),
             };
             uint cl = (pd[19].x >> 28) & 7u;
             float l = dot(float3(tex.rgb), float3(0.299, 0.587, 0.114)) / 255.0;
@@ -786,6 +793,32 @@ MainPSOut main_ps(MainOut i)
     src.b = combine_i(cc0.x, fac.b, otherc.b, localc.b, alocal, ac0.x);
     src.a = combine_i(ac0.y, fac.a, aother, alocal, alocal, mix0.y);
 
+    /* [graphics] glowing_lights: the light the emissive surfaces near give
+     * off (pd[24..55]: 16 of position and reach, then colour), on any 3D
+     * surface but theirs. */
+    uint nlit = (pd[20].y >> 8) & 31u;
+    if (nlit > 0 && (pd[20].y & 12u) == 12u && f0.x != 0 &&
+        ((pd[19].x >> 28) & 7u) != 6u &&
+        !(ddx(i.oow) == 0.0 && ddy(i.oow) == 0.0)) {
+        float3 W = w_world_ray(i.pos.xy, i.oow) + w_camera();
+        float3 Ng = cross(ddx(W), ddy(W));
+        float ngl = length(Ng);
+        Ng = ngl > 0.0 ? Ng / ngl : float3(0.0, 1.0, 0.0);
+        if (dot(Ng, W - w_camera()) > 0.0)
+            Ng = -Ng;
+        float3 acc = 0.0;
+        [loop] for (uint k = 0; k < nlit; k++) {
+            float4 lp = asfloat(pd[24 + k * 2]);
+            float3 lc = asfloat(pd[25 + k * 2].xyz);
+            float3 d = lp.xyz - W;
+            float dist = length(d);
+            float att = saturate(1.0 - dist / lp.w);
+            float ndl = 0.25 + 0.75 * saturate(dot(Ng, d / max(dist, 1.0e-3)));
+            acc += lc * (att * att * ndl);
+        }
+        src.rgb = uint3(clamp(float3(src.rgb) * (1.0 + acc) + 255.0 * acc * 0.05,
+                              0.0, 255.0));
+    }
     if (fog_on != 0) {
         /* fog_scale, raster.c's: 1 at the default multiplies exactly. */
         uint ff = fog_factor_i(i.oow * asfloat(pd[18].y));

@@ -28,8 +28,8 @@
 #define GPU_HITCH_LOG_MS     25.0
 
 typedef union {
-    uint32_t u[24][4];
-    float f[24][4];
+    uint32_t u[56][4];
+    float f[56][4];
 } ps_data_t;
 
 /* A 2D batch (`is2d`) carries a second copy of its triangles at native
@@ -111,6 +111,9 @@ SDL_GPUTexture *texture_for(int tmu);
 int  texture_hd(int tmu, int *large_lod);
 /* Its material class (VGL_MAT_*), 0 when none. */
 int  texture_class(int tmu);
+/* The key it was looked up by (vgl_hd_key of its sharpest level), 0 when
+ * it has no class. */
+uint64_t texture_class_key(int tmu);
 void texture_class_tell(int tmu, float x, float y, float oow);
 int  queue_rgba(SDL_GPUTexture *texture, unsigned level, unsigned w,
                 unsigned h, const void *pixels);

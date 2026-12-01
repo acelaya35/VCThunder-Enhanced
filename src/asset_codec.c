@@ -4016,7 +4016,7 @@ int wms_blank(uint32_t w, uint32_t h, abuf_t *out)
 
 /* ---- material classes --------------------------------------------------- */
 static const char *const k_mat_names[MAT_COUNT] = {
-    "none", "water", "waterfall", "grass", "sand", "rock"
+    "none", "water", "waterfall", "grass", "sand", "rock", "emissive"
 };
 
 const char *tex_material_name(int cls)
