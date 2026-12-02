@@ -207,6 +207,11 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   in the world from the game's camera, each on a grid fixed to the ground, so they stay where they
   are; the shader builds their shapes, and each kind is one instanced draw. They are lit by the
   sun, fogged as the game fogs, and hidden behind what stands before them. GPU only.
+  Under the advanced settings, each of four groups -- trees (`prop_tree_`), ground cover, which
+  is the bushes and the ferns, plants and tufts (`prop_cover_`), boulders (`prop_boulder_`) and
+  vines (`prop_vine_`) -- has a `..._scale` (25..300%, 100 by default: its average size) and a
+  `..._variation` (0..90%, how far each one's size strays from the average either way; 13 by
+  default for the trees and 50 for the rest).
 - **Material classes** (Hydro): the effects that treat water, waterfalls, grass, sand and rock
   differently need to know which textures are which. The first time Hydro opens `HT.R2` every
   track texture is sorted: `WAT1`/`WATR` by name are water (`WATR_W2n`, the waterfalls' sheets, are waterfall; the other `WATR_W` textures, spray and mist, none);
@@ -257,6 +262,13 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   number). A file that cannot be used is named in the log with the reason, and the game runs
   without it; so is art that frames nothing, a transparent area that reaches both sides of the
   image or three of its edges.
+
+**F12** during play turns every enhancement off at once, to see the game as it was: anti-aliasing,
+bloom, colour grading, the CRT look, ambient occlusion, sun shafts, the speed blur, material
+lighting, Enhanced Water, glowing lights, path tracing, the props, anisotropy, the Catmull-Rom
+texture magnifier, the HD textures and the longer fog. **F12** again puts back what was on. The
+render scale, the aspect, widescreen and `lod_distance` stay as they are, as they cannot change
+while the game runs. GPU only.
 
 ### 3.3 Widescreen
 
@@ -635,6 +647,14 @@ trims (§4.3.1).
 | `traced_shadows` | `false` | `true` \| `false`; sunlight for the painted-on shading, and ray-traced sun shadows, Hydro only, GPU only (§3.2) |
 | `glowing_lights` | `false` | `true` \| `false`; boost flames, pickups, ramps, signs, buoys and lava light what is near, Hydro only, GPU only (§3.2) |
 | `prop_density` | `0` | 0..200, %; palm trees, bushes, boulders and vines on Hydro's ground, GPU only (§3.2) |
+| `prop_tree_scale` | `100` | 25..300, %; the palm trees' average size (§3.2) |
+| `prop_tree_variation` | `13` | 0..90, %; how far each of the palm trees strays from that size, either way (§3.2) |
+| `prop_cover_scale` | `100` | 25..300, %; the bushes and ground cover' average size (§3.2) |
+| `prop_cover_variation` | `50` | 0..90, %; how far each of the bushes and ground cover strays from that size, either way (§3.2) |
+| `prop_boulder_scale` | `100` | 25..300, %; the boulders' average size (§3.2) |
+| `prop_boulder_variation` | `50` | 0..90, %; how far each of the boulders strays from that size, either way (§3.2) |
+| `prop_vine_scale` | `100` | 25..300, %; the vines' average size (§3.2) |
+| `prop_vine_variation` | `50` | 0..90, %; how far each of the vines strays from that size, either way (§3.2) |
 | `water_red` | `100` | 50..150, %; Enhanced Water's red (§3.2) |
 | `water_green` | `100` | 50..150, %; Enhanced Water's green (§3.2) |
 | `water_blue` | `100` | 50..150, %; Enhanced Water's blue (§3.2) |

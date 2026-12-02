@@ -59,6 +59,7 @@ SDL_GPUTexture *s_color[2], *s_depth;
 static SDL_GPUTexture *s_native, *s_native_depth, *s_lfb_tex, *s_display;
 
 static int s_texmag_catmull;    /* VCGLIDE_TEXMAG = catmull_rom */
+static int s_texmag_vanilla;    /* F12: bilinear, as the card did */
 static const char *s_swap_mode; /* the present mode the swapchain took */
 SDL_GPUCommandBuffer *s_cmd;
 static SDL_GPUTransferBuffer *s_upload_arena;
@@ -181,6 +182,13 @@ uint64_t s_draw_batches, s_batched_triangles;
 static uint64_t s_submissions;
 static uint64_t s_report_batches, s_report_triangles, s_report_lookups;
 static uint64_t s_report_submissions, s_report_uploads, s_report_upload_bytes;
+/* Where a frame's time goes, summed over 600 frames for the log (ms):
+ * the game's own drawing as it reaches us, the props, the frame's world
+ * built and uploaded, the passes after the scene, waiting for the
+ * swapchain (the GPU, or vsync), submitting, pacing, and all of it. */
+static double s_tm_draw, s_tm_props, s_tm_world, s_tm_post, s_tm_acquire,
+              s_tm_submit, s_tm_pace, s_tm_frame;
+static unsigned s_tm_n;
 uint64_t s_frame_index;
 
 /* ---- a lost device ------------------------------------------------------ */
@@ -1044,7 +1052,7 @@ static int create_targets(int scale)
                 vgl_cfg.speed_blur || vgl_cfg.props > 0 || vgl_cfg.rt;
     /* The props are drawn at the scene's end, so over a HUD in the scene
      * they would be drawn over it: they keep the 2D apart too. */
-    props_configure(vgl_cfg.props);
+    props_configure(vgl_cfg.props, vgl_cfg.prop_sizes);
     if (s_layered && !layer_create_targets())
         return 0;
     return s_color[0] && s_color[1] && s_depth && s_native &&
@@ -1771,7 +1779,7 @@ static void texture_uniform(ps_data_t *ps, int tmu, int base)
     /* Above 1x a bilinear texture may be magnified by Catmull-Rom instead.
      * Never under a chroma key: the key is an exact colour, and a resampled
      * neighbourhood both invents near-key colours and lands on the key. */
-    ps->u[base + 2][1] = s_scale > 1 && s_texmag_catmull &&
+    ps->u[base + 2][1] = s_scale > 1 && s_texmag_catmull && !s_texmag_vanilla &&
                          u->mag_filter != VGL_TEXFILTER_POINT &&
                          !vgl.chroma_mode;
     /* An HD replacement: how much larger, and the level it replaces. */
@@ -2245,7 +2253,10 @@ static void fill_ps(ps_data_t *ps, int need_tex, int need_tmu1)
 
         memcpy(&ps->u[20][0], &t, 4);
         ps->u[20][1] = (vgl_cfg.water ? 1u : 0u) |
-                       (vgl_cfg.material ? 2u : 0u);
+                       (vgl_cfg.material ? 2u : 0u) |
+                       /* It writes depth: a surface, not spray or smoke. */
+                       (vgl.depth_mask && vgl.depth_mode != VGL_DEPTH_DISABLE
+                        ? 64u : 0u);
         if ((vgl_cfg.water || vgl_cfg.lights || vgl_cfg.rt) && need_tex &&
             s_cam_src) {
             cam_snapshot();
@@ -2447,6 +2458,52 @@ void __stdcall vglMaterialView(int on)
     s_draw_state.valid = 0;
 }
 
+/* F12 in the host: every enhancement off, the game as it draws itself
+ * (at the render scale and aspect it started with, which cannot change as
+ * it runs); F12 again puts back what was on. */
+void __stdcall vglVanilla(int on)
+{
+    static vgl_config_t saved;
+
+    on = on != 0;
+    if (on == g_vanilla)
+        return;
+    flush_batch();
+    if (on) {
+        saved = vgl_cfg;
+        vgl_cfg.antialias = vgl_cfg.bloom = vgl_cfg.grade = vgl_cfg.crt = 0;
+        vgl_cfg.ao = vgl_cfg.shafts = vgl_cfg.speed_blur = 0;
+        vgl_cfg.material = vgl_cfg.water = vgl_cfg.lights = vgl_cfg.rt = 0;
+        vgl_cfg.anisotropy = 1;
+        vgl_cfg.fog_scale = 1.0f;
+    } else {
+        vgl_cfg.antialias = saved.antialias;
+        vgl_cfg.bloom = saved.bloom;
+        vgl_cfg.grade = saved.grade;
+        vgl_cfg.crt = saved.crt;
+        vgl_cfg.ao = saved.ao;
+        vgl_cfg.shafts = saved.shafts;
+        vgl_cfg.speed_blur = saved.speed_blur;
+        vgl_cfg.material = saved.material;
+        vgl_cfg.water = saved.water;
+        vgl_cfg.lights = saved.lights;
+        vgl_cfg.rt = saved.rt;
+        vgl_cfg.anisotropy = saved.anisotropy;
+        vgl_cfg.fog_scale = saved.fog_scale;
+        /* The traced light starts again rather than from a picture long
+         * gone; and the lights are gathered afresh. */
+        s_shadow_have = 0;
+        s_nlight = 0;
+        rt_forget();
+    }
+    g_vanilla = on;
+    s_texmag_vanilla = on;
+    texture_hd_refresh();
+    s_draw_state.valid = 0;
+    vgl_log(0, "gpu: F12: %s", on ? "vanilla, every enhancement off"
+                                  : "enhancements back on");
+}
+
 void __stdcall vglSetMaterial(int on)
 {
     vgl_cfg.material = on != 0;
@@ -2507,7 +2564,7 @@ void __stdcall vglSunScope(int on)
 /* What the scene's ground was drawn with, for the props drawn after it: its
  * pixel uniforms (the fog), depth test and buffer. */
 static ps_data_t s_prop_psd;
-static int s_prop_seen, s_prop_depth_func, s_prop_buffer;
+static int s_prop_seen, s_prop_depth_func, s_prop_buffer, s_props_done;
 static int s_prop_clip[4];
 static SDL_GPUGraphicsPipeline *s_prop_pipe[8];
 
@@ -2598,6 +2655,17 @@ static int bark_ready(void)
 
 /* A ground triangle of a prop class, back in the world: gpu_props.c places
  * its props. */
+/* What the scene's ground is drawn with, for the props drawn after it. */
+static void props_ground_tri_seen(void)
+{
+    s_prop_psd = s_draw_state.ps;
+    s_prop_depth_func = vgl.depth_func;
+    s_prop_buffer = vgl.draw_buffer;
+    s_prop_clip[0] = vgl.clip_x0; s_prop_clip[1] = vgl.clip_y0;
+    s_prop_clip[2] = vgl.clip_x1; s_prop_clip[3] = vgl.clip_y1;
+    s_prop_seen = 1;
+}
+
 static void props_ground_tri(const float *const v[3], int cls)
 {
     const float *c = s_cam_src;
@@ -2605,6 +2673,14 @@ static void props_ground_tri(const float *const v[3], int cls)
     float cx = (float)s_rx + (float)s_rw * 0.5f;
     float cy = (float)s_ry + (float)s_rh * 0.5f;
     int i, k;
+
+    props_ground_tri_seen();
+    /* Placing is for one picture in four: a race tick's four pictures see
+     * the same ground, and props stay where they are put. */
+    if ((s_frame_index & 3u) != 0u) {
+        props_ground_seen();
+        return;
+    }
 
     for (i = 0; i < 3; i++) {
         float w = v[i][8] > 0.0f ? 1.0f / v[i][8] : 0.0f;
@@ -2626,12 +2702,6 @@ static void props_ground_tri(const float *const v[3], int cls)
         return;
     }
     props_ground(P, cls, cam);
-    s_prop_psd = s_draw_state.ps;
-    s_prop_depth_func = vgl.depth_func;
-    s_prop_buffer = vgl.draw_buffer;
-    s_prop_clip[0] = vgl.clip_x0; s_prop_clip[1] = vgl.clip_y0;
-    s_prop_clip[2] = vgl.clip_x1; s_prop_clip[3] = vgl.clip_y1;
-    s_prop_seen = 1;
 }
 
 static SDL_GPUGraphicsPipeline *prop_pipeline(int func)
@@ -2887,7 +2957,19 @@ static void props_draw(void)
     }
 }
 
+static void draw_triangle_impl(const float *a, const float *b, const float *c);
+
 void vgl_gpu_draw_triangle(const float *a, const float *b, const float *c)
+{
+    LARGE_INTEGER t0, t1;
+
+    QueryPerformanceCounter(&t0);
+    draw_triangle_impl(a, b, c);
+    QueryPerformanceCounter(&t1);
+    s_tm_draw += elapsed_ms(t0, t1);
+}
+
+static void draw_triangle_impl(const float *a, const float *b, const float *c)
 {
     const float *v[3] = { a, b, c };
     if (s_lost) return;
@@ -3014,6 +3096,22 @@ void vgl_gpu_draw_triangle(const float *a, const float *b, const float *c)
         if (cls == VGL_MAT_GRASS || cls == VGL_MAT_SAND ||
             cls == VGL_MAT_ROCK || cls == VGL_MAT_WATER)
             props_ground_tri(v, (int)cls);
+    }
+    /* The props go in before the frame's first see-through 3D triangle
+     * (spray, smoke, the water's sheen): they write depth, so what is
+     * drawn over them blends over them as it does over the ground,
+     * rather than the props being painted over it at the end. */
+    if (!is2d && s_prop_seen && !s_props_done && props_on() &&
+        !(vgl.depth_mask && vgl.depth_mode != VGL_DEPTH_DISABLE)) {
+        LARGE_INTEGER t0, t1;
+
+        flush_batch();
+        QueryPerformanceCounter(&t0);
+        props_draw();
+        QueryPerformanceCounter(&t1);
+        s_tm_props += elapsed_ms(t0, t1);
+        s_tm_draw -= elapsed_ms(t0, t1);  /* counted as the props' */
+        s_props_done = 1;
     }
     /* Compare the batch's key with this fill of the draw state once; when
      * they match, the gen says so for every later triangle of the fill. */
@@ -3289,6 +3387,7 @@ static int rt_upload(SDL_GPUCommandBuffer *cmd)
     }
     QueryPerformanceCounter(&t1);
     build_ms += elapsed_ms(t0, t1);
+    s_tm_world += elapsed_ms(t0, t1);
     if (++build_n == 600) {
         vgl_log(0, "rt: building the traced world took %.2f ms a frame (%d "
                 "of the frame's triangles now)", build_ms / 600.0, dnt);
@@ -3754,8 +3853,16 @@ static void present_frame(void)
         vgl_log(0, "gpu: slow swapchain acquisition at frame %llu: %.3f ms",
                 (unsigned long long)s_frame_index,
                 elapsed_ms(begin, end));
+    s_tm_acquire += elapsed_ms(begin, end);
     if (!swap) { submit(); return; }
-    prepare_display(cmd);
+    {
+        LARGE_INTEGER t0, t1;
+
+        QueryPerformanceCounter(&t0);
+        prepare_display(cmd);
+        QueryPerformanceCounter(&t1);
+        s_tm_post += elapsed_ms(t0, t1);
+    }
     if (vgl_present_layout(borderless_fullscreen(), s_rw, s_rh, (int)cw,
                            (int)ch, bezel_ready(), &pic, &canvas))
         bezel_present(swap, cw, ch, &pic, &canvas);
@@ -3765,7 +3872,14 @@ static void present_frame(void)
         blit(cmd, s_display, 0, 0, s_rw * s_scale, s_rh * s_scale,
              swap, pic.x, pic.y, pic.w, pic.h, SDL_GPU_LOADOP_CLEAR,
              SDL_GPU_FILTER_LINEAR);
-    submit();
+    {
+        LARGE_INTEGER t0, t1;
+
+        QueryPerformanceCounter(&t0);
+        submit();
+        QueryPerformanceCounter(&t1);
+        s_tm_submit += elapsed_ms(t0, t1);
+    }
 }
 
 /* VCGLIDE_DISPLAY_DUMP: the picture as displayed, at the render scale and
@@ -3886,7 +4000,17 @@ void vgl_gpu_swap(int interval)
     * all draws against the old mapping without submitting them yet. */
     flush_batch();
     run_commit();
-    props_draw();
+    {
+        LARGE_INTEGER t0, t1;
+
+        /* A frame with nothing see-through has its props drawn here. */
+        QueryPerformanceCounter(&t0);
+        if (!s_props_done)
+            props_draw();
+        s_props_done = 0;
+        QueryPerformanceCounter(&t1);
+        s_tm_props += elapsed_ms(t0, t1);
+    }
     if (vgl_cfg.lights)
         emit_frame();
     end_pass();
@@ -3920,12 +4044,41 @@ void vgl_gpu_swap(int interval)
         }
     }
     rt_reset();
-    pace(interval);
+    {
+        static LARGE_INTEGER last;
+        LARGE_INTEGER t0, t1;
+
+        QueryPerformanceCounter(&t0);
+        pace(interval);
+        QueryPerformanceCounter(&t1);
+        s_tm_pace += elapsed_ms(t0, t1);
+        if (last.QuadPart)
+            s_tm_frame += elapsed_ms(last, t1);
+        last = t1;
+        if (++s_tm_n == 600) {
+            double n = 600.0;
+
+            vgl_log(0, "time: a frame %.2f ms (%.0f fps): the game's drawing "
+                    "%.2f, props %.2f, the traced world %.2f, after the scene "
+                    "%.2f (of which the world's build is part), waiting for the "
+                    "swapchain %.2f, submitting %.2f, pacing %.2f; the game "
+                    "itself and the rest %.2f",
+                    s_tm_frame / n, n * 1000.0 / (s_tm_frame > 0 ? s_tm_frame : 1),
+                    s_tm_draw / n, s_tm_props / n, s_tm_world / n,
+                    s_tm_post / n, s_tm_acquire / n, s_tm_submit / n,
+                    s_tm_pace / n,
+                    (s_tm_frame - s_tm_draw - s_tm_props - s_tm_post -
+                     s_tm_acquire - s_tm_submit - s_tm_pace) / n);
+            s_tm_draw = s_tm_props = s_tm_world = s_tm_post = 0.0;
+            s_tm_acquire = s_tm_submit = s_tm_pace = s_tm_frame = 0.0;
+            s_tm_n = 0;
+        }
+    }
     s_fps_frames++;
     if (s_frame_index % 300 == 0) {
         vgl_log(0, "gpu: last 300 frames: %.1f triangles, %.1f draw batches, "
-                   "%.1f texture lookups, %.2f mip uploads / %.2f MiB, "
-                   "%.2f submissions per frame",
+                   "%.1f texture lookups, %.2f mip uploads per frame (%.2f MiB in "
+                   "all), %.2f submissions per frame",
                 (double)(s_batched_triangles - s_report_triangles) / 300.0,
                 (double)(s_draw_batches - s_report_batches) / 300.0,
                 (double)(s_tex_lookups - s_report_lookups) / 300.0,

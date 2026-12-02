@@ -987,6 +987,10 @@ typedef struct {
     unsigned water_red, water_green, water_blue; /* its colour, % each   */
     unsigned water_clarity; /* how much of the bed shows, %             */
     unsigned prop_density;  /* trees, bushes, boulders, vines: %; 0 none */
+    unsigned prop_tree_scale, prop_tree_variation; /* palm trees: size, +/- %  */
+    unsigned prop_cover_scale, prop_cover_variation; /* bushes, ferns, broad-leaved plants and grass tufts: size, +/- %  */
+    unsigned prop_boulder_scale, prop_boulder_variation; /* boulders: size, +/- %  */
+    unsigned prop_vine_scale, prop_vine_variation; /* hanging vines: size, +/- %  */
     int  glowing_lights;    /* lights, lava and flames light the scene  */
     int  traced_shadows;    /* sunlight and ray-traced sun shadows      */
     char frame_rate[4];   /* 30 | 60 | 120 | 240: 1, 3 or 7 in-betweens a tick */

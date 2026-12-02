@@ -30,6 +30,7 @@ typedef struct {
     uint64_t cls_key;                   /* the key it was looked up by      */
     int cls_told;                       /* F10 has logged it                */
     int cut;                            /* alpha cuts texels away           */
+    unsigned hd_gen;                    /* s_hd_gen when its HD was decided */
 } tex_cache_t;
 
 typedef struct {
@@ -38,6 +39,16 @@ typedef struct {
 } palette_key_t;
 
 static SDL_GPUSampler *s_samplers[16];
+
+/* F12 (g_vanilla) changes whether the HD pictures are drawn: each cached
+ * texture decides again, the next time it is used. */
+int g_vanilla;
+static unsigned s_hd_gen;
+
+void texture_hd_refresh(void)
+{
+    s_hd_gen++;
+}
 static tex_cache_t s_tex_cache[GPU_TEX_CACHE];
 static int s_tex_hash[GPU_TEX_HASH];
 static tex_cache_t *s_bound_tex[VGL_TMUS];
@@ -290,7 +301,7 @@ static const vgl_hd_t *hd_for(const vgl_tmu_t *u, int *shift)
     uint64_t n;
     const vgl_hd_t *hd;
 
-    if (!vgl_hd_count() || L < 0 || L > VGL_MAX_LOD || u->lod_off[L] < 0 ||
+    if (g_vanilla || !vgl_hd_count() || L < 0 || L > VGL_MAX_LOD || u->lod_off[L] < 0 ||
         !u->mem)
         return NULL;
     w = u->lod_w[L];
@@ -360,13 +371,14 @@ static SDL_GPUTexture *texture_load(int tmu)
     slot = s_bound_tex[tmu];
     if (!slot || !texture_identity_matches(slot, tmu, u, pal_key))
         slot = texture_hash_find(tmu, u, pal_key);
-    if (slot && slot->mem_ver == u->mem_ver) {
+    if (slot && slot->mem_ver == u->mem_ver && slot->hd_gen == s_hd_gen) {
         slot->age = ++s_age;
         s_bound_tex[tmu] = slot;
         return slot->texture;
     }
     if (slot) {
-        dirty_mips = vgl_tex_dirty_mips(tmu, slot->mem_ver);
+        dirty_mips = slot->hd_gen != s_hd_gen
+            ? ~0u : vgl_tex_dirty_mips(tmu, slot->mem_ver);
         if (!dirty_mips) {
             /* Writes elsewhere in this TMU do not invalidate this identity. */
             slot->mem_ver = u->mem_ver;
@@ -480,6 +492,7 @@ static SDL_GPUTexture *texture_load(int tmu)
     }
     slot->hd = hd;
     slot->hd_shift = hd ? hd_shift : 0;
+    slot->hd_gen = s_hd_gen;
     slot->cls = cls;
     slot->cls_key = cls_key;
     slot->cls_told = cls_told;

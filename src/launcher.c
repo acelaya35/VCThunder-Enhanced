@@ -2628,7 +2628,7 @@ static int setting_inert(unsigned index)
         !strcmp(d->key, "sun_shafts") ||
         !strcmp(d->key, "material_lighting") ||
         !strncmp(d->key, "water_", 6) ||
-        !strcmp(d->key, "prop_density") ||
+        !strncmp(d->key, "prop_", 5) ||
         !strcmp(d->key, "glowing_lights") ||
         !strcmp(d->key, "traced_shadows"))
         return !_stricmp(renderer, "cpu");

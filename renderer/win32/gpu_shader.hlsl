@@ -733,7 +733,9 @@ MainPSOut main_ps(MainOut i)
          * surface's lighting, so the game's baked light stays as it was
          * on average and only the bumps and a highlight are added. */
         uint wcl = (pd[19].x >> 28) & 7u;
-        if ((pd[20].y & 2u) != 0 && !flat &&
+        /* Only on surfaces (they write depth): on spray and smoke, its
+         * bumps are the magnified texels, and they shimmer in blocks. */
+        if ((pd[20].y & 66u) == 66u && !flat &&
             ((pd[20].y & 1u) == 0 || (wcl != 1u && wcl != 2u)))
             tex.rgb = material_light(tex, t0, dxv, dyv, i.pos.xy, i.oow);
         /* [graphics] water_effects: the water made clear, and the

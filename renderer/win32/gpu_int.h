@@ -212,10 +212,15 @@ enum { PROP_PALMS_FAR = PROP_GROUPS, PROP_DRAW_GROUPS };
  * facing's x and z of the ground it stands on. */
 typedef struct { float a[4], b[4]; } prop_inst_t;
 
-void props_configure(int density_pct);
+void props_configure(int density_pct, const int sizes_pct[8]);
 int  props_on(void);
+/* F12: every enhancement off, the game as it was; gpu_tex.c draws the
+ * game's own textures in place of the HD pictures while it is. */
+extern int g_vanilla;
+void texture_hd_refresh(void);
 void props_ground(const float P[3][3], int cls, const float cam[3]);
 void props_water(const float P[3][3]);
+void props_ground_seen(void);
 int  props_collect(const float cam[3], const float rows[9],
                    prop_inst_t *out, int max, int counts[PROP_DRAW_GROUPS]);
 

@@ -46,21 +46,23 @@ static int s_nprop;
 static int s_hash[PROP_HASH];           /* index + 1; 0 empty               */
 static unsigned s_frame, s_ground_frames, s_bare_frames;
 static float s_density;                 /* 0 off .. 2                       */
+static float s_kscale[PROP_GROUPS], s_kvary[PROP_GROUPS]; /* per kind     */
 
 static const struct {
     int cls;                            /* VGL_MAT_*                        */
     float min_up, max_up;               /* the facing's y, for its slope    */
     float cell, chance;
-    float size;                         /* times the shader's own shape     */
+    float size;                         /* times the shader's own shape;
+                                         * each strays from it by the
+                                         * settings' variation         */
     float reach;                        /* placed and drawn within this     */
     float thin;                         /* thinning past this, 0 never      */
-    float size_min, size_span, size_pow;    /* size: min + span * u^pow     */
 } k_kind[PROP_GROUPS] = {
-    { VGL_MAT_GRASS, 0.85f, 1.01f,  54.0f, 0.70f, 6.9f, 7500.0f,    0.0f, 0.90f, 0.20f, 1.0f }, /* palms: 8% smaller, +/-10% */
-    { VGL_MAT_GRASS, 0.75f, 1.01f,  11.0f, 0.60f,  1.0f, 7500.0f, 1400.0f, 0.75f, 0.55f, 1.0f }, /* bushes */
-    { VGL_MAT_SAND,  0.70f, 1.01f,  16.0f, 0.22f,  1.0f, 7500.0f, 1400.0f, 0.35f, 2.6f, 2.2f }, /* boulders: many small, a few big */
-    { VGL_MAT_ROCK, -0.55f, 0.55f,  22.0f, 0.45f, 7.5f, 7500.0f,    0.0f, 0.75f, 0.55f, 1.0f }, /* vines */
-    { VGL_MAT_GRASS, 0.70f, 1.01f,   6.0f, 0.90f, 6.0f, 2000.0f,  500.0f, 0.6f, 0.9f, 1.0f }, /* ground cover */
+    { VGL_MAT_GRASS, 0.85f, 1.01f,  54.0f, 0.70f, 5.52f, 7500.0f,   0.0f }, /* palms */
+    { VGL_MAT_GRASS, 0.75f, 1.01f,  11.0f, 0.60f, 2.05f, 7500.0f, 1400.0f }, /* bushes */
+    { VGL_MAT_SAND,  0.70f, 1.01f,  16.0f, 0.22f, 2.325f, 7500.0f, 1400.0f }, /* boulders */
+    { VGL_MAT_ROCK, -0.55f, 0.55f,  22.0f, 0.45f, 7.6875f, 7500.0f,  0.0f }, /* vines */
+    { VGL_MAT_GRASS, 0.70f, 1.01f,   6.0f, 0.90f, 12.6f, 2000.0f, 500.0f }, /* ground cover */
 };
 
 /* Where the water has been seen: a set of world cells (x and z), for the
@@ -184,18 +186,34 @@ static void rehash(void)
     }
 }
 
-void props_configure(int density_pct)
+void props_configure(int density_pct, const int sizes_pct[8])
 {
+    /* The settings' four groups, by kind: trees, ground cover (the bushes
+     * and the cover), boulders, vines. */
+    static const int group[PROP_GROUPS] = { 0, 1, 2, 3, 1 };
+    int k;
+
     s_density = density_pct <= 0 ? 0.0f : (float)density_pct / 100.0f;
+    for (k = 0; k < PROP_GROUPS; k++) {
+        s_kscale[k] = (float)sizes_pct[group[k] * 2] / 100.0f;
+        s_kvary[k] = (float)sizes_pct[group[k] * 2 + 1] / 100.0f;
+    }
     s_nprop = 0;
     memset(s_hash, 0, sizeof s_hash);
     s_nwater = 0;
     memset(s_water, 0, sizeof s_water);
 }
 
+/* A frame with ground on which nothing new is placed: the props stay. */
+void props_ground_seen(void)
+{
+    if (s_density > 0.0f)
+        s_ground_frames = s_frame + 1;
+}
+
 int props_on(void)
 {
-    return s_density > 0.0f;
+    return s_density > 0.0f && !g_vanilla;
 }
 
 /* Room for one more: the props longest unseen go, or, when every one is
@@ -267,7 +285,7 @@ static void add(uint64_t key, const float p[3], float yaw, float scale,
                 /* Or seen in the same place for a second with the camera
                  * standing, as on the start line, where nothing can slide. */
                 if (mx * mx + my * my + mz * mz > need * need ||
-                    (e->hits > 60 && mx * mx + my * my + mz * mz < 9.0f))
+                    (e->hits > 15 && mx * mx + my * my + mz * mz < 9.0f))
                 {
                     e->confirmed = 1;
                     e->confirmed_at = s_frame;
@@ -404,8 +422,8 @@ void props_ground(const float P[3][3], int cls, const float cam[3])
                 if (k == PROP_COVER)
                     kind = (float)(PROP_KIND_COVER + (int)((h >> 52) % 3u));
                 add(key, p, unit(h, 40) * 6.2831853f,
-                    (k_kind[k].size_min + k_kind[k].size_span *
-                     powf(unit(h, 24), k_kind[k].size_pow)) * k_kind[k].size,
+                    (1.0f + s_kvary[k] * (2.0f * unit(h, 24) - 1.0f)) *
+                    k_kind[k].size * s_kscale[k],
                     kind, n, d);
             }
     }

@@ -54,6 +54,8 @@ typedef struct {
     int      water;             /* water effects: clear water, waterfalls    */
     int      water_look[4];     /* its red, green, blue and clarity, %       */
     int      props;             /* prop density, %: 0 none .. 200            */
+    int      prop_sizes[8];     /* trees, cover, boulders, vines: scale and
+                                 * +/- variation, % each                     */
     int      lights;            /* glowing lights: emissive surfaces light   */
     int      rt;                /* sunlight and ray-traced sun shadows       */
     int      anisotropy;        /* 1 (Glide's own LOD) .. 16: the GPU

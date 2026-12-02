@@ -372,6 +372,24 @@ void vgl_init(void)
     vgl_cfg.rt             = cfg_num("VCGLIDE_RT", 0) != 0;
     if (vgl_cfg.props > 200) vgl_cfg.props = 200;
     {
+        /* [graphics] prop_*_scale and _variation, in percent. */
+        static const int def[8] = { 100, 13, 100, 50, 100, 50, 100, 50 };
+        int *ps = vgl_cfg.prop_sizes;
+        char sz[96];
+        int k;
+
+        cfg_str("VCGLIDE_PROP_SIZES", sz, sizeof sz, "");
+        if (sscanf(sz, "%d,%d,%d,%d,%d,%d,%d,%d", &ps[0], &ps[1], &ps[2],
+                   &ps[3], &ps[4], &ps[5], &ps[6], &ps[7]) != 8)
+            memcpy(ps, def, sizeof def);
+        for (k = 0; k < 8; k++) {
+            int lo = (k & 1) ? 0 : 25, hi = (k & 1) ? 90 : 300;
+
+            if (ps[k] < lo) ps[k] = lo;
+            if (ps[k] > hi) ps[k] = hi;
+        }
+    }
+    {
         /* [graphics] water_red, _green, _blue and _clarity, in percent. */
         char look[48];
         int k;

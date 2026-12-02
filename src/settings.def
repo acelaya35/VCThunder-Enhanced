@@ -175,6 +175,62 @@ SETTING("graphics", "prop_density",
              "Palm trees and bushes on the grass, boulders on the sand and "
              "hanging vines on the rock, all moving in the wind. 0% is none. "
              "Hydro Thunder only; graphics card only."))
+SETTING("graphics", "prop_tree_scale",
+        STORE(VCT_STORE_UINT, prop_tree_scale, "100", NULL, 25, 300),
+        SHOW(GROUP_GFX_PICTURE, "Tree scale", ST_UINT,
+             SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
+             WARNING_NONE,
+             "The props' palm trees: their average size, as a share of the "
+             "usual."))
+SETTING("graphics", "prop_tree_variation",
+        STORE(VCT_STORE_UINT, prop_tree_variation, "13", NULL, 0, 90),
+        SHOW(GROUP_GFX_PICTURE, "Tree size variation", ST_UINT,
+             SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
+             WARNING_NONE,
+             "The props' palm trees: how far each one's size strays from "
+             "the average, either way. 0% makes them all alike."))
+SETTING("graphics", "prop_cover_scale",
+        STORE(VCT_STORE_UINT, prop_cover_scale, "100", NULL, 25, 300),
+        SHOW(GROUP_GFX_PICTURE, "Ground cover scale", ST_UINT,
+             SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
+             WARNING_NONE,
+             "The props' bushes, ferns, broad-leaved plants and grass tufts: their average size, as a share of the "
+             "usual."))
+SETTING("graphics", "prop_cover_variation",
+        STORE(VCT_STORE_UINT, prop_cover_variation, "50", NULL, 0, 90),
+        SHOW(GROUP_GFX_PICTURE, "Ground cover size variation", ST_UINT,
+             SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
+             WARNING_NONE,
+             "The props' bushes, ferns, broad-leaved plants and grass tufts: how far each one's size strays from "
+             "the average, either way. 0% makes them all alike."))
+SETTING("graphics", "prop_boulder_scale",
+        STORE(VCT_STORE_UINT, prop_boulder_scale, "100", NULL, 25, 300),
+        SHOW(GROUP_GFX_PICTURE, "Boulder scale", ST_UINT,
+             SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
+             WARNING_NONE,
+             "The props' boulders: their average size, as a share of the "
+             "usual."))
+SETTING("graphics", "prop_boulder_variation",
+        STORE(VCT_STORE_UINT, prop_boulder_variation, "50", NULL, 0, 90),
+        SHOW(GROUP_GFX_PICTURE, "Boulder size variation", ST_UINT,
+             SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
+             WARNING_NONE,
+             "The props' boulders: how far each one's size strays from "
+             "the average, either way. 0% makes them all alike."))
+SETTING("graphics", "prop_vine_scale",
+        STORE(VCT_STORE_UINT, prop_vine_scale, "100", NULL, 25, 300),
+        SHOW(GROUP_GFX_PICTURE, "Vine scale", ST_UINT,
+             SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
+             WARNING_NONE,
+             "The props' hanging vines: their average size, as a share of the "
+             "usual."))
+SETTING("graphics", "prop_vine_variation",
+        STORE(VCT_STORE_UINT, prop_vine_variation, "50", NULL, 0, 90),
+        SHOW(GROUP_GFX_PICTURE, "Vine size variation", ST_UINT,
+             SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
+             WARNING_NONE,
+             "The props' hanging vines: how far each one's size strays from "
+             "the average, either way. 0% makes them all alike."))
 SETTING("graphics", "water_red",
         STORE(VCT_STORE_UINT, water_red, "100", NULL, 50, 150),
         SHOW(GROUP_GFX_PICTURE, "Water red", ST_UINT,

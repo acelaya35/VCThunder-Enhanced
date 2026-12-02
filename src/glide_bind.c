@@ -573,6 +573,14 @@ static void vcglide_configure(void)
         SetEnvironmentVariableA("VCGLIDE_WATER_LOOK", wv);
         snprintf(wv, sizeof wv, "%u", g_cfg.prop_density);
         SetEnvironmentVariableA("VCGLIDE_PROPS", wv);
+        /* [graphics] prop_*_scale and _variation: trees, ground cover,
+         * boulders, vines. */
+        snprintf(wv, sizeof wv, "%u,%u,%u,%u,%u,%u,%u,%u",
+                 g_cfg.prop_tree_scale, g_cfg.prop_tree_variation,
+                 g_cfg.prop_cover_scale, g_cfg.prop_cover_variation,
+                 g_cfg.prop_boulder_scale, g_cfg.prop_boulder_variation,
+                 g_cfg.prop_vine_scale, g_cfg.prop_vine_variation);
+        SetEnvironmentVariableA("VCGLIDE_PROP_SIZES", wv);
         SetEnvironmentVariableA("VCGLIDE_LIGHTS",
                                 g_cfg.glowing_lights ? "1" : "0");
         SetEnvironmentVariableA("VCGLIDE_RT",
@@ -1664,6 +1672,31 @@ static void class_view_key(void)
     down = d;
 }
 
+/* F12 turns every enhancement off, to see the game as it was (the render
+ * scale, aspect and widescreen stay, as they cannot change as it runs);
+ * F12 again turns them back on. */
+static void vanilla_key(void)
+{
+    typedef void (__stdcall *vanilla_fn)(int);
+    static vanilla_fn fn;
+    static int looked, down, on;
+    int d;
+
+    if (!looked && s_glide) {
+        looked = 1;
+        fn = (vanilla_fn)(void *)GetProcAddress(s_glide, "vglVanilla@4");
+    }
+    if (!fn)
+        return;
+    d = io_host_key_down(VK_F12);
+    if (d && !down) {
+        on = !on;
+        fn(on);
+        LOGI("graphics: F12: %s", on ? "vanilla" : "enhanced");
+    }
+    down = d;
+}
+
 /* F9 pauses the game on the picture just shown, for a screenshot; F9 again
  * goes on. The game's clock is held while it waits, so nothing jumps, and
  * the window keeps answering (Escape still quits). F10 and F11 are read
@@ -1703,6 +1736,7 @@ static void gl_buffer_swap(int interval)
     boost_frame();
     material_key();
     class_view_key();
+    vanilla_key();
     /* Both titles fill their checksum cells during module init, well before
      * the first swap; this reads them until they are populated and then stops
      * asking. Diagnostic, and it writes nothing the game can see. */
