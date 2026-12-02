@@ -219,6 +219,8 @@ void props_resize(const int sizes_pct[8])
         int k = kind >= PROP_KIND_COVER ? PROP_COVER
               : kind >= PROP_VINES ? PROP_VINES : kind;
 
+        if (kind >= PROP_KIND_USER0)
+            continue;                   /* the player's: their own sizes */
         s_prop[i].b[0] = prop_size(k, s_prop[i].su);
     }
 }
@@ -357,7 +359,318 @@ static void add(uint64_t key, const float p[3], float yaw, float scale,
 
 /* One ground triangle of class cls, its corners in the world, the camera
  * at cam. */
-void props_ground(const float P[3][3], int cls, const float cam[3])
+/* ---- the player's props (src/user_props.c) -----------------------------
+ * Each is a kind of its own, PROP_KIND_USER0 + its id, placed by the rules
+ * its prop.txt gives: its grounds, its courses, its textures by name, how
+ * thick and how big. The course is told by the names of the textures the
+ * ground is drawn with: the second letter of a Hydro track texture's name
+ * is its course, and a vote over the ground drawn says which it is. */
+typedef struct {
+    int classes, tracks, not_tracks, flags;
+    float chance, cell, height, vary, min_up, max_up, reach, thin;
+    float sway, width;
+    uint64_t keys[512];
+    int nkeys;
+} uprop_t;
+
+static uprop_t s_uprop[UPROP_MAX];
+static int s_nuprop;
+
+#define NAME_SLOTS 16384
+static uint64_t s_name_key[NAME_SLOTS];
+static uint32_t s_name_mask[NAME_SLOTS];  /* the courses, a bit a letter  */
+static float s_vote[26];
+static int s_track = -1;                  /* its letter - 'A', -1 unknown */
+static unsigned s_vote_frame;
+
+void props_texture_name(uint64_t key, const char *name)
+{
+    unsigned slot, i;
+    char c;
+
+    if (!key || !name || !name[0] || !name[1])
+        return;
+    c = name[1];
+    if (c < 'A' || c > 'Z')
+        return;
+    slot = (unsigned)mix64(key) & (NAME_SLOTS - 1);
+    for (i = 0; i < NAME_SLOTS; i++, slot = (slot + 1) & (NAME_SLOTS - 1)) {
+        if (s_name_key[slot] == key || !s_name_key[slot]) {
+            s_name_key[slot] = key;
+            s_name_mask[slot] |= 1u << (c - 'A');
+            return;
+        }
+    }
+}
+
+static uint32_t name_mask(uint64_t key)
+{
+    unsigned slot, i;
+
+    if (!key)
+        return 0;
+    slot = (unsigned)mix64(key) & (NAME_SLOTS - 1);
+    for (i = 0; i < NAME_SLOTS; i++, slot = (slot + 1) & (NAME_SLOTS - 1)) {
+        if (s_name_key[slot] == key)
+            return s_name_mask[slot];
+        if (!s_name_key[slot])
+            return 0;
+    }
+    return 0;
+}
+
+static void track_vote(uint64_t key)
+{
+    uint32_t m = name_mask(key);
+    int k, n = 0;
+
+    if (!m)
+        return;
+    for (k = 0; k < 26; k++)
+        n += (m >> k) & 1;
+    for (k = 0; k < 26; k++)
+        if ((m >> k) & 1)
+            s_vote[k] += 1.0f / (float)n;
+}
+
+/* Once a second or so: the course the ground has said most. */
+static void track_settle(void)
+{
+    float best = 0.0f, total = 0.0f;
+    int k, at = -1;
+
+    if (s_frame - s_vote_frame < 60u)
+        return;
+    s_vote_frame = s_frame;
+    for (k = 0; k < 26; k++) {
+        total += s_vote[k];
+        if (s_vote[k] > best) {
+            best = s_vote[k];
+            at = k;
+        }
+    }
+    if (total > 40.0f && at >= 0 && at != s_track && best > total * 0.3f) {
+        s_track = at;
+        vgl_log(0, "props: the course is %c (from its textures' names)",
+                'A' + at);
+    }
+    for (k = 0; k < 26; k++)
+        s_vote[k] *= 0.5f;
+}
+
+int props_track(void)
+{
+    return s_track;
+}
+
+int props_user_add(const int *p, int n)
+{
+    uprop_t *u;
+
+    if (!p || n < 14 || s_nuprop >= UPROP_MAX)
+        return -1;
+    u = &s_uprop[s_nuprop];
+    memset(u, 0, sizeof *u);
+    u->classes = p[0];
+    u->tracks = p[1];
+    u->not_tracks = p[2];
+    u->chance = (float)p[3] / 1000.0f;
+    u->cell = (float)p[4] / 100.0f;
+    u->height = (float)p[5] / 100.0f;
+    u->vary = (float)p[6] / 100.0f;
+    u->sway = (float)p[7] / 100.0f;
+    u->min_up = (float)p[8] / 1000.0f;
+    u->max_up = (float)p[9] / 1000.0f;
+    u->reach = (float)p[10];
+    u->flags = p[11];
+    u->width = (float)p[12] / 1000.0f;
+    u->thin = (float)p[13];
+    if (u->reach > PROP_REACH)
+        u->reach = PROP_REACH;
+    return s_nuprop++;
+}
+
+void props_user_texture(int id, uint64_t key)
+{
+    if (id < 0 || id >= s_nuprop || !key ||
+        s_uprop[id].nkeys >= (int)(sizeof s_uprop[id].keys /
+                                   sizeof s_uprop[id].keys[0]))
+        return;
+    s_uprop[id].keys[s_uprop[id].nkeys++] = key;
+}
+
+int props_user_count(void)
+{
+    return s_nuprop;
+}
+
+void props_user_shape(int id, float *sway, float *width, int *flags)
+{
+    *sway = s_uprop[id].sway;
+    *width = s_uprop[id].width;
+    *flags = s_uprop[id].flags;
+}
+
+static int user_wants(const uprop_t *u, int cls, const float n[3], float d,
+                      uint64_t key)
+{
+    int k;
+
+    if (!(u->classes & (1 << cls)) || n[1] < u->min_up || n[1] > u->max_up ||
+        d > u->reach + 600.0f)
+        return 0;
+    if (u->tracks && (s_track < 0 || !((u->tracks >> s_track) & 1)))
+        return 0;
+    if (u->not_tracks && s_track >= 0 && ((u->not_tracks >> s_track) & 1))
+        return 0;
+    if (u->flags & 4) {
+        for (k = 0; k < u->nkeys; k++)
+            if (u->keys[k] == key)
+                return 1;
+        return 0;
+    }
+    return 1;
+}
+
+static void user_ground(const float P[3][3], int cls, const float n[3],
+                        float d, int ax, int ua, int va, uint64_t key)
+{
+    int id;
+
+    for (id = 0; id < s_nuprop; id++) {
+        const uprop_t *u = &s_uprop[id];
+        float g = u->cell, chance = u->chance * s_density;
+        float u0, u1, v0, v1, det, pu[3], pv[3];
+        int i0, i1, j0, j1, i, j, kk = PROP_KIND_USER0 + id;
+
+        if (!user_wants(u, cls, n, d, key))
+            continue;
+        if (chance > 0.95f)
+            chance = 0.95f;
+        for (i = 0; i < 3; i++) {
+            pu[i] = P[i][ua];
+            pv[i] = P[i][va];
+        }
+        u0 = fminf(pu[0], fminf(pu[1], pu[2]));
+        u1 = fmaxf(pu[0], fmaxf(pu[1], pu[2]));
+        v0 = fminf(pv[0], fminf(pv[1], pv[2]));
+        v1 = fmaxf(pv[0], fmaxf(pv[1], pv[2]));
+        i0 = (int)floorf(u0 / g); i1 = (int)floorf(u1 / g);
+        j0 = (int)floorf(v0 / g); j1 = (int)floorf(v1 / g);
+        if ((i1 - i0 + 1) * (j1 - j0 + 1) > 900)
+            continue;
+        det = (pu[1] - pu[0]) * (pv[2] - pv[0]) -
+              (pu[2] - pu[0]) * (pv[1] - pv[0]);
+        if (fabsf(det) < 1.0e-6f)
+            continue;
+        for (j = j0; j <= j1; j++)
+            for (i = i0; i <= i1; i++) {
+                uint64_t ck = ((uint64_t)(uint32_t)i << 32 | (uint32_t)j) ^
+                              ((uint64_t)(kk * 4 + ax + 1) *
+                               0x9e3779b97f4a7c15ull);
+                uint64_t h = mix64(ck ^ 0x9e3779b97f4a7c15ull);
+                float uu, vv, w1, w2, w0, p[3], su;
+                int q;
+
+                if (unit(h, 0) >= chance)
+                    continue;
+                if (u->thin > 0.0f && d > u->thin &&
+                    unit(h, 8) > (u->thin / d) * (u->thin / d))
+                    continue;
+                uu = ((float)i + 0.1f + 0.8f * unit(h, 16)) * g;
+                vv = ((float)j + 0.1f + 0.8f * unit(h, 32)) * g;
+                w1 = ((uu - pu[0]) * (pv[2] - pv[0]) -
+                      (pu[2] - pu[0]) * (vv - pv[0])) / det;
+                w2 = ((pu[1] - pu[0]) * (vv - pv[0]) -
+                      (uu - pu[0]) * (pv[1] - pv[0])) / det;
+                w0 = 1.0f - w1 - w2;
+                if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f)
+                    continue;
+                for (q = 0; q < 3; q++)
+                    p[q] = w0 * P[0][q] + w1 * P[1][q] + w2 * P[2][q];
+                if ((u->flags & 1) && near_water(p))
+                    continue;
+                su = unit(h, 24);
+                add(ck, p, unit(h, 40) * 6.2831853f,
+                    (1.0f + u->vary * (2.0f * su - 1.0f)) * u->height, su,
+                    (float)kk, n, d);
+            }
+    }
+}
+
+/* The frame's player props, by id, as props_collect does the rest; after
+ * it, the same frame. */
+int props_collect_user(const float cam[3], const float rows[9],
+                       prop_inst_t *out, int max, int counts[UPROP_MAX])
+{
+    static uint8_t id_of[PROP_MAX];
+    static float fade_of[PROP_MAX];
+    int start[UPROP_MAX], at[UPROP_MAX];
+    int i, g, n = 0;
+
+    for (g = 0; g < UPROP_MAX; g++)
+        counts[g] = 0;
+    track_settle();
+    if (!s_nuprop || s_ground_frames != s_frame)
+        return 0;
+    for (i = 0; i < s_nprop; i++) {
+        const prop_t *e = &s_prop[i];
+        int id = (int)e->b[1] - PROP_KIND_USER0;
+        float r[3], x, y, z, d, fade, fin, reach;
+
+        id_of[i] = 0xff;
+        if (id < 0 || id >= s_nuprop)
+            continue;
+        if (s_frame - e->seen > PROP_FORGET || !e->confirmed || e->strikes >= 2)
+            continue;
+        r[0] = e->a[0] - cam[0];
+        r[1] = e->a[1] - cam[1];
+        r[2] = e->a[2] - cam[2];
+        d = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+        reach = s_uprop[id].reach;
+        if (d > reach)
+            continue;
+        x = rows[0] * r[0] + rows[1] * r[1] + rows[2] * r[2];
+        y = rows[3] * r[0] + rows[4] * r[1] + rows[5] * r[2];
+        z = rows[6] * r[0] + rows[7] * r[1] + rows[8] * r[2];
+        if (z < -2.0f * e->b[0] ||
+            fabsf(x) > z * 1.8f + 2.0f * e->b[0] ||
+            fabsf(y) > z * 1.3f + 2.0f * e->b[0])
+            continue;
+        fade = (reach - d) / (reach * 0.33f);
+        fin = (float)(s_frame - e->confirmed_at) / (float)PROP_FADE_IN;
+        if (fin < fade)
+            fade = fin;
+        if (fade > 1.0f)
+            fade = 1.0f;
+        if (fade <= 0.0f)
+            continue;
+        id_of[i] = (uint8_t)id;
+        fade_of[i] = fade;
+        counts[id]++;
+    }
+    for (g = 0; g < UPROP_MAX; g++) {
+        if (n + counts[g] > max)
+            counts[g] = max - n;
+        start[g] = at[g] = n;
+        n += counts[g];
+    }
+    for (i = 0; i < s_nprop; i++) {
+        int id = id_of[i];
+        const prop_t *e = &s_prop[i];
+
+        if (id == 0xff || at[id] >= start[id] + counts[id])
+            continue;
+        memcpy(out[at[id]].a, e->a, sizeof e->a);
+        memcpy(out[at[id]].b, e->b, sizeof e->b);
+        out[at[id]].b[1] = (float)(int)e->b[1] + 0.9f * fade_of[i];
+        at[id]++;
+    }
+    return n;
+}
+
+void props_ground(const float P[3][3], int cls, const float cam[3],
+                  uint64_t tex_key)
 {
     float e1[3], e2[3], n[3], len, c[3], d;
     int k, ax, ua, va;
@@ -390,6 +703,8 @@ void props_ground(const float P[3][3], int cls, const float cam[3])
          fabsf(n[0]) >= fabsf(n[2]) ? 0 : 2;
     ua = ax == 0 ? 2 : 0;
     va = ax == 1 ? 2 : 1;
+    track_vote(tex_key);
+    user_ground(P, cls, n, d, ax, ua, va, tex_key);
     for (k = 0; k < PROP_GROUPS; k++) {
         float g = k_kind[k].cell, chance = k_kind[k].chance * s_density;
         float u0, u1, v0, v1, det, pu[3], pv[3];
@@ -494,6 +809,8 @@ int props_collect(const float cam[3], const float rows[9],
             int grp = (int)e->b[1];
 
             grp_of[i] = 0xff;
+            if (grp >= PROP_KIND_USER0)
+                continue;               /* props_collect_user's */
             if (grp >= PROP_KIND_COVER)
                 grp = PROP_COVER;
             else if (grp > PROP_VINES)

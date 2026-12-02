@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 
 typedef struct {
     char name[R2_NAME_LEN + 1];
@@ -42,6 +43,46 @@ typedef struct {
 
 static mat_sorted_t *s_sorted;
 static unsigned s_nsorted;
+
+/* Every track texture's name and the keys of its two largest levels, for
+ * the user props' `textures =` (user_props.c), and handed to the renderer
+ * too, which reads the course from the names' second letter. */
+typedef struct {
+    char name[R2_NAME_LEN + 1];
+    uint64_t key[2];
+} mat_named_t;
+
+static mat_named_t *s_named;
+static unsigned s_nnamed, s_named_cap;
+
+static int wild_match(const char *pat, const char *s)
+{
+    if (!*pat)
+        return !*s;
+    if (*pat == '*')
+        return wild_match(pat + 1, s) || (*s && wild_match(pat, s + 1));
+    if (!*s)
+        return 0;
+    if (*pat != '?' && toupper((unsigned char)*pat) != toupper((unsigned char)*s))
+        return 0;
+    return wild_match(pat + 1, s + 1);
+}
+
+unsigned materials_find_textures(const char *pattern,
+                                 void (*found)(uint64_t key, void *ctx),
+                                 void *ctx)
+{
+    unsigned i, n = 0, k;
+
+    for (i = 0; i < s_nnamed; i++)
+        if (wild_match(pattern, s_named[i].name)) {
+            for (k = 0; k < 2; k++)
+                if (s_named[i].key[k])
+                    found(s_named[i].key[k], ctx);
+            n++;
+        }
+    return n;
+}
 
 static int is_ht_r2(const char *path)
 {
@@ -276,6 +317,26 @@ static void sort_archive(const char *r2_path)
             free(obj);
             continue;
         }
+        if (s_nnamed == s_named_cap) {
+            unsigned nc = s_named_cap ? s_named_cap * 2u : 1024u;
+            mat_named_t *g = (mat_named_t *)realloc(s_named, nc * sizeof *g);
+
+            if (g) {
+                s_named = g;
+                s_named_cap = nc;
+            }
+        }
+        if (s_nnamed < s_named_cap) {
+            mat_named_t *m = &s_named[s_nnamed++];
+            uint32_t lvl;
+
+            memcpy(m->name, e.name, strlen(e.name) + 1);
+            for (lvl = 0; lvl < 2; lvl++) {
+                m->key[lvl] = 0;
+                if (level_key(&t, obj, on, lvl, &m->key[lvl]))
+                    glide_texture_name(m->key[lvl], e.name);
+            }
+        }
         /* By the name's group where it says (water, ground); anything else
          * -- buildings, signs, boats on the course, the sky -- is none. */
         {
@@ -283,9 +344,6 @@ static void sort_archive(const char *r2_path)
 
             cls = hydro_material_class(e.name, decoded ? rgba : NULL, t.w,
                                        t.h);
-            /* The props' palm trees wear the game's own palm bark. */
-            if (decoded && !strcmp(e.name, "MJTPLMT_A10"))
-                glide_prop_texture(0, (int)t.w, (int)t.h, rgba);
         }
         if (cls < 0)
             cls = MAT_NONE;
@@ -340,6 +398,9 @@ void materials_r2_opened(const char *path)
         return;
     s_done = 1;
     sort_archive(path);
+    /* The player's props (props\\<name>\\prop.txt), now that the track
+     * textures' names are known. */
+    user_props_load();
     /* The water effects' riverbed is placed in the world, so the renderer
      * reads the camera (_Xfm_aStack's element 0) and the projection scale
      * (_Viewport_zscreen) as each frame's water is drawn. Hydro's w is

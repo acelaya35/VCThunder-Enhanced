@@ -582,37 +582,191 @@ static int reserve_upload(Uint32 bytes, Uint32 *offset, uint8_t **map)
 SDL_GPUBuffer *g_quad_storage[2];
 unsigned g_quad_nstorage;
 
-SDL_GPUShader *make_shader_sb(const unsigned char *code, size_t size,
-                              SDL_GPUShaderStage stage, unsigned samplers,
-                              unsigned storage, unsigned uniforms)
+/* ---- Loose shaders: <root>\shaders\<entry>.cso or .hlsl ---------------
+ * A player's shader in place of one of these: its compiled bytecode
+ * (.cso, DXBC from fxc or D3DCompile, shader model 5.1), or its source
+ * (.hlsl), compiled here with Windows' d3dcompiler_47 at the entry's own
+ * name and profile. It must take what the built-in one takes (the same
+ * samplers, storage buffers and uniform blocks, at the same registers);
+ * one that does not compile, or that the driver refuses, leaves the
+ * built-in one in its place, and the log says why. */
+
+typedef struct vgl_blob vgl_blob_t;
+typedef struct {
+    long (__stdcall *QueryInterface)(vgl_blob_t *, const void *, void **);
+    unsigned long (__stdcall *AddRef)(vgl_blob_t *);
+    unsigned long (__stdcall *Release)(vgl_blob_t *);
+    void *(__stdcall *GetBufferPointer)(vgl_blob_t *);
+    size_t (__stdcall *GetBufferSize)(vgl_blob_t *);
+} vgl_blob_vtbl_t;
+struct vgl_blob { const vgl_blob_vtbl_t *v; };
+typedef long (__stdcall *d3d_compile_fn)(const void *, size_t, const char *,
+                                         const void *, void *, const char *,
+                                         const char *, unsigned, unsigned,
+                                         vgl_blob_t **, vgl_blob_t **);
+
+static void *read_whole(const char *path, size_t *size)
+{
+    FILE *f = fopen(path, "rb");
+    long n;
+    void *buf;
+
+    if (!f)
+        return NULL;
+    if (fseek(f, 0, SEEK_END) || (n = ftell(f)) <= 0 || n > (64L << 20) ||
+        fseek(f, 0, SEEK_SET) || !(buf = malloc((size_t)n + 1))) {
+        fclose(f);
+        return NULL;
+    }
+    if (fread(buf, 1, (size_t)n, f) != (size_t)n) {
+        free(buf);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    ((char *)buf)[n] = 0;
+    *size = (size_t)n;
+    return buf;
+}
+
+/* <root>\shaders\, where <root> holds vcglide.dll (the game may run in
+ * a folder of its own). */
+static const char *shader_dir(void)
+{
+    static char dir[MAX_PATH];
+    HMODULE self = NULL;
+    char *slash;
+
+    if (dir[0])
+        return dir;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCSTR)(void *)shader_dir, &self) ||
+        !GetModuleFileNameA(self, dir, MAX_PATH - 16) ||
+        !(slash = strrchr(dir, '\\'))) {
+        snprintf(dir, sizeof dir, "shaders\\");
+        return dir;
+    }
+    snprintf(slash + 1, (size_t)(dir + sizeof dir - slash - 1), "shaders\\");
+    return dir;
+}
+
+/* The player's bytecode for `name`, malloc'd, or NULL for the built-in. */
+static void *shader_override(const char *name, SDL_GPUShaderStage stage,
+                             size_t *size)
+{
+    static d3d_compile_fn compile;
+    static int looked;
+    char path[MAX_PATH];
+    void *code, *src;
+    size_t n;
+    vgl_blob_t *out = NULL, *err = NULL;
+    long hr;
+
+    if (!name)
+        return NULL;
+    snprintf(path, sizeof path, "%s%s.cso", shader_dir(), name);
+    if ((code = read_whole(path, size)) != NULL) {
+        if (*size < 4 || memcmp(code, "DXBC", 4)) {
+            vgl_log(0, "shaders: %s is not DXBC bytecode; the built-in %s "
+                       "is used", path, name);
+            free(code);
+            return NULL;
+        }
+        vgl_log(0, "shaders: %s from %s", name, path);
+        return code;
+    }
+    snprintf(path, sizeof path, "%s%s.hlsl", shader_dir(), name);
+    if (!(src = read_whole(path, &n)))
+        return NULL;
+    if (!looked) {
+        HMODULE dll = LoadLibraryA("d3dcompiler_47.dll");
+
+        looked = 1;
+        compile = dll ? (d3d_compile_fn)(void *)GetProcAddress(dll, "D3DCompile")
+                      : NULL;
+    }
+    if (!compile) {
+        vgl_log(0, "shaders: %s needs d3dcompiler_47.dll to compile, which "
+                   "is not there; the built-in %s is used", path, name);
+        free(src);
+        return NULL;
+    }
+    /* D3D_COMPILE_STANDARD_FILE_INCLUDE, so #include "x.hlsli" reads
+     * beside it; D3DCOMPILE_OPTIMIZATION_LEVEL3 as `make shaders`. */
+    hr = compile(src, n, path, NULL, (void *)(uintptr_t)1, name,
+                 stage == SDL_GPU_SHADERSTAGE_VERTEX ? "vs_5_1" : "ps_5_1",
+                 1u << 15, 0, &out, &err);
+    free(src);
+    if (hr < 0 || !out) {
+        const char *why = err ? (const char *)err->v->GetBufferPointer(err)
+                              : "no message";
+
+        vgl_log(0, "shaders: %s did not compile (%08lx); the built-in %s is "
+                   "used:\n%s", path, (unsigned long)hr, name, why);
+        if (err) err->v->Release(err);
+        if (out) out->v->Release(out);
+        return NULL;
+    }
+    if (err) err->v->Release(err);
+    *size = out->v->GetBufferSize(out);
+    code = malloc(*size);
+    if (code)
+        memcpy(code, out->v->GetBufferPointer(out), *size);
+    out->v->Release(out);
+    if (code)
+        vgl_log(0, "shaders: %s compiled from %s", name, path);
+    return code;
+}
+
+static SDL_GPUShader *create_shader(const char *name, const unsigned char *code,
+                                    size_t size, SDL_GPUShaderStage stage,
+                                    unsigned samplers, unsigned storage,
+                                    unsigned uniforms)
 {
     SDL_GPUShaderCreateInfo ci;
+    SDL_GPUShader *sh = NULL;
+    size_t osize = 0;
+    void *own = shader_override(name, stage, &osize);
+
     memset(&ci, 0, sizeof ci);
-    ci.code = code;
-    ci.code_size = size;
     ci.entrypoint = "main";
     ci.format = SDL_GPU_SHADERFORMAT_DXBC;
     ci.stage = stage;
     ci.num_samplers = samplers;
     ci.num_storage_buffers = storage;
     ci.num_uniform_buffers = uniforms;
-    return SDL_CreateGPUShader(device(), &ci);
+    if (own) {
+        ci.code = (const Uint8 *)own;
+        ci.code_size = osize;
+        sh = SDL_CreateGPUShader(device(), &ci);
+        free(own);
+        if (!sh)
+            vgl_log(0, "shaders: the driver refused the player's %s (%s); the "
+                       "built-in one is used", name, SDL_GetError());
+    }
+    if (!sh) {
+        ci.code = code;
+        ci.code_size = size;
+        sh = SDL_CreateGPUShader(device(), &ci);
+    }
+    return sh;
 }
 
-SDL_GPUShader *make_shader(const unsigned char *code, size_t size,
-                                  SDL_GPUShaderStage stage,
-                                  unsigned samplers, unsigned uniforms)
+SDL_GPUShader *make_shader_sb(const char *name,
+                              const unsigned char *code, size_t size,
+                              SDL_GPUShaderStage stage, unsigned samplers,
+                              unsigned storage, unsigned uniforms)
 {
-    SDL_GPUShaderCreateInfo ci;
-    memset(&ci, 0, sizeof ci);
-    ci.code = code;
-    ci.code_size = size;
-    ci.entrypoint = "main";
-    ci.format = SDL_GPU_SHADERFORMAT_DXBC;
-    ci.stage = stage;
-    ci.num_samplers = samplers;
-    ci.num_uniform_buffers = uniforms;
-    return SDL_CreateGPUShader(device(), &ci);
+    return create_shader(name, code, size, stage, samplers, storage, uniforms);
+}
+
+SDL_GPUShader *make_shader(const char *name,
+                           const unsigned char *code, size_t size,
+                           SDL_GPUShaderStage stage,
+                           unsigned samplers, unsigned uniforms)
+{
+    return create_shader(name, code, size, stage, samplers, 0, uniforms);
 }
 
 static SDL_GPUGraphicsPipeline *fixed_pipeline(SDL_GPUShader *vs,
@@ -2093,7 +2247,9 @@ static void emit_frame(void)
             s_light[s_nlight][4 + k] = col[k] / mx * inten * 2.0f *
                                        (float)vgl_cfg.light_strength / 100.0f;
         }
-        s_light[s_nlight][3] = 90.0f + 70.0f * inten;
+        /* [graphics] light_radius: how far it reaches, as a share. */
+        s_light[s_nlight][3] = (90.0f + 70.0f * inten) *
+                               (float)vgl_cfg.light_radius / 100.0f;
         s_light[s_nlight][7] = 0.0f;
         s_nlight++;
     }
@@ -2516,7 +2672,7 @@ enum {
     OPT_MATERIAL, OPT_WATER, OPT_WATER_RED, OPT_WATER_GREEN, OPT_WATER_BLUE,
     OPT_WATER_CLARITY, OPT_PROPS, OPT_PROP_SIZE0, OPT_PROP_SIZE7 = OPT_PROP_SIZE0 + 7,
     OPT_LIGHTS, OPT_RT, OPT_ANISOTROPY, OPT_FOG, OPT_AA, OPT_LIGHT_STRENGTH,
-    OPT_RT_AMBIENT
+    OPT_RT_AMBIENT, OPT_LIGHT_RADIUS
 };
 
 int __stdcall vglSetOption(int id, int v)
@@ -2567,6 +2723,9 @@ int __stdcall vglSetOption(int id, int v)
     case OPT_AA: vgl_cfg.antialias = v != 0; break;
     case OPT_RT_AMBIENT:
         vgl_cfg.rt_ambient = v < 0 ? 0 : v > 300 ? 300 : v;
+        break;
+    case OPT_LIGHT_RADIUS:
+        vgl_cfg.light_radius = v < 25 ? 25 : v > 300 ? 300 : v;
         break;
     case OPT_LIGHT_STRENGTH:
         vgl_cfg.light_strength = v < 0 ? 0 : v > 300 ? 300 : v;
@@ -2862,7 +3021,12 @@ static void props_ground_tri(const float *const v[3], int cls)
         props_water(P);
         return;
     }
-    props_ground(P, cls, cam);
+    {
+        /* The ground's texture, for the course and the player's props. */
+        int unit = vgl.tmu[0].c_func == VGL_CF_SCALE_OTHER ? 1 : 0;
+
+        props_ground(P, cls, cam, texture_class_key(unit));
+    }
 }
 
 static SDL_GPUGraphicsPipeline *prop_pipeline(int func)
@@ -3035,6 +3199,333 @@ static void props_shadow_proxies(const prop_inst_t *inst, const int *counts,
     }
 }
 
+/* ---- The player's props: their models and textures (props_user_*) -----
+ * Handed over by the host (vglAddUserProp) as the game starts, kept here
+ * until the first frame that draws them, then made into a vertex buffer
+ * and a mipmapped texture each. */
+/* A vertex: position, facing, u v, colour: 11 floats. */
+#define UVERT_FLOATS 11
+typedef struct {
+    float *verts;                       /* UVERT_FLOATS a vertex, until made */
+    int nverts;
+    uint8_t *px;
+    int w, h;
+    SDL_GPUBuffer *vbuf;
+    SDL_GPUTexture *tex;
+    int made, failed;
+} umesh_t;
+
+static umesh_t s_umesh[UPROP_MAX];
+static SDL_GPUShader *s_uprop_vs, *s_uprop_ps;
+static SDL_GPUGraphicsPipeline *s_uprop_pipe[8];
+
+void __stdcall vglSetTextureName(uint32_t key_lo, uint32_t key_hi,
+                                 const char *name)
+{
+    props_texture_name((uint64_t)key_hi << 32 | key_lo, name);
+}
+
+int __stdcall vglAddUserProp(const int *params, int nparams, const float *verts,
+                             int nverts, const void *rgba, int w, int h)
+{
+    int id;
+    umesh_t *m;
+
+    if (!params || !verts || nverts < 3 || nverts > 3 * 65536 || !rgba ||
+        w <= 0 || h <= 0 || w > 8192 || h > 8192)
+        return -1;
+    id = props_user_add(params, nparams);
+    if (id < 0)
+        return -1;
+    m = &s_umesh[id];
+    memset(m, 0, sizeof *m);
+    m->verts = (float *)malloc((size_t)nverts * UVERT_FLOATS * 4);
+    m->px = (uint8_t *)malloc((size_t)w * h * 4);
+    if (!m->verts || !m->px) {
+        m->failed = 1;
+        return id;
+    }
+    memcpy(m->verts, verts, (size_t)nverts * UVERT_FLOATS * 4);
+    memcpy(m->px, rgba, (size_t)w * h * 4);
+    m->nverts = nverts;
+    m->w = w;
+    m->h = h;
+    return id;
+}
+
+void __stdcall vglUserPropTexture(int id, uint32_t key_lo, uint32_t key_hi)
+{
+    props_user_texture(id, (uint64_t)key_hi << 32 | key_lo);
+}
+
+/* A texture and its chain, each level a box filter of the one above. */
+static SDL_GPUTexture *mipped_texture(const uint8_t *px, unsigned w, unsigned h)
+{
+    unsigned levels = 1, l, tw, th;
+    const uint8_t *cur = px;
+    uint8_t *next;
+    SDL_GPUTexture *t;
+
+    for (tw = w, th = h; tw > 1 || th > 1;
+         tw = tw > 1 ? tw / 2 : 1, th = th > 1 ? th / 2 : 1)
+        levels++;
+    t = make_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                     SDL_GPU_TEXTUREUSAGE_SAMPLER, w, h, levels);
+    if (!t)
+        return NULL;
+    for (l = 0; l < levels; l++) {
+        unsigned nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1, x, y, k;
+
+        upload_rgba(t, l, w, h, cur);
+        if (l + 1 == levels)
+            break;
+        next = (uint8_t *)malloc((size_t)nw * nh * 4);
+        if (!next)
+            break;
+        for (y = 0; y < nh; y++)
+            for (x = 0; x < nw; x++)
+                for (k = 0; k < 4; k++) {
+                    unsigned x0 = x * 2, y0 = y * 2;
+                    unsigned x1 = x0 + 1 < w ? x0 + 1 : x0;
+                    unsigned y1 = y0 + 1 < h ? y0 + 1 : y0;
+
+                    next[(y * nw + x) * 4 + k] = (uint8_t)
+                        ((cur[(y0 * w + x0) * 4 + k] + cur[(y0 * w + x1) * 4 + k] +
+                          cur[(y1 * w + x0) * 4 + k] + cur[(y1 * w + x1) * 4 + k] + 2) / 4);
+                }
+        if (cur != px)
+            free((void *)cur);
+        cur = next;
+        w = nw; h = nh;
+    }
+    if (cur != px)
+        free((void *)cur);
+    return t;
+}
+
+/* Its vertex buffer, filled by a copy of its own, waited for. */
+static SDL_GPUBuffer *vertex_buffer(const void *data, Uint32 bytes)
+{
+    SDL_GPUBufferCreateInfo bi;
+    SDL_GPUTransferBufferCreateInfo ti;
+    SDL_GPUTransferBuffer *tb;
+    SDL_GPUBuffer *b;
+    SDL_GPUCommandBuffer *cmd;
+    SDL_GPUCopyPass *copy;
+    SDL_GPUTransferBufferLocation src;
+    SDL_GPUBufferRegion dst;
+    SDL_GPUFence *fence;
+    void *map;
+    int ok = 0;
+
+    memset(&bi, 0, sizeof bi);
+    bi.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+    bi.size = bytes;
+    if (!(b = SDL_CreateGPUBuffer(device(), &bi)))
+        return NULL;
+    memset(&ti, 0, sizeof ti);
+    ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+    ti.size = bytes;
+    if (!(tb = SDL_CreateGPUTransferBuffer(device(), &ti))) {
+        SDL_ReleaseGPUBuffer(device(), b);
+        return NULL;
+    }
+    if ((map = SDL_MapGPUTransferBuffer(device(), tb, false)) != NULL) {
+        memcpy(map, data, bytes);
+        SDL_UnmapGPUTransferBuffer(device(), tb);
+        if ((cmd = SDL_AcquireGPUCommandBuffer(device())) != NULL) {
+            if ((copy = SDL_BeginGPUCopyPass(cmd)) != NULL) {
+                memset(&src, 0, sizeof src);
+                src.transfer_buffer = tb;
+                memset(&dst, 0, sizeof dst);
+                dst.buffer = b;
+                dst.size = bytes;
+                SDL_UploadToGPUBuffer(copy, &src, &dst, false);
+                SDL_EndGPUCopyPass(copy);
+                if ((fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd))) {
+                    ok = SDL_WaitForGPUFences(device(), true, &fence, 1);
+                    SDL_ReleaseGPUFence(device(), fence);
+                }
+            } else {
+                SDL_CancelGPUCommandBuffer(cmd);
+            }
+        }
+    }
+    SDL_ReleaseGPUTransferBuffer(device(), tb);
+    if (!ok) {
+        SDL_ReleaseGPUBuffer(device(), b);
+        return NULL;
+    }
+    return b;
+}
+
+/* Made, before the props' pass: 1 if this one can be drawn. */
+static int umesh_ready(int id)
+{
+    umesh_t *m = &s_umesh[id];
+
+    if (m->made)
+        return 1;
+    if (m->failed || !m->verts)
+        return 0;
+    m->vbuf = vertex_buffer(m->verts, (Uint32)m->nverts * UVERT_FLOATS * 4u);
+    m->tex = m->vbuf ? mipped_texture(m->px, (unsigned)m->w, (unsigned)m->h)
+                     : NULL;
+    if (!m->vbuf || !m->tex) {
+        vgl_log(0, "props: the player's prop %d could not be made (%s)", id,
+                SDL_GetError());
+        m->failed = 1;
+        return 0;
+    }
+    free(m->verts);
+    free(m->px);
+    m->verts = NULL;
+    m->px = NULL;
+    m->made = 1;
+    return 1;
+}
+
+static SDL_GPUGraphicsPipeline *uprop_pipeline(int func)
+{
+    SDL_GPUColorTargetDescription color;
+    SDL_GPUGraphicsPipelineCreateInfo ci;
+    SDL_GPUVertexBufferDescription vb;
+    SDL_GPUVertexAttribute at[4];
+
+    func &= 7;
+    if (s_uprop_pipe[func])
+        return s_uprop_pipe[func];
+    if (!s_uprop_vs) {
+        s_uprop_vs = make_shader(DXBC(user_prop_vs), SDL_GPU_SHADERSTAGE_VERTEX,
+                                 0, 2);
+        s_uprop_ps = make_shader(DXBC(user_prop_ps),
+                                 SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+    }
+    if (!s_uprop_vs || !s_uprop_ps)
+        return NULL;
+    memset(&color, 0, sizeof color);
+    memset(&ci, 0, sizeof ci);
+    memset(&vb, 0, sizeof vb);
+    memset(at, 0, sizeof at);
+    color.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    color.blend_state.enable_color_write_mask = true;
+    color.blend_state.color_write_mask = SDL_GPU_COLORCOMPONENT_R |
+        SDL_GPU_COLORCOMPONENT_G | SDL_GPU_COLORCOMPONENT_B;
+    vb.slot = 0;
+    vb.pitch = UVERT_FLOATS * 4;
+    vb.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+    at[0].location = 0; at[0].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3;
+    at[0].offset = 0;
+    at[1].location = 1; at[1].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3;
+    at[1].offset = 12;
+    at[2].location = 2; at[2].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
+    at[2].offset = 24;
+    at[3].location = 3; at[3].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3;
+    at[3].offset = 32;
+    ci.vertex_input_state.vertex_buffer_descriptions = &vb;
+    ci.vertex_input_state.num_vertex_buffers = 1;
+    ci.vertex_input_state.vertex_attributes = at;
+    ci.vertex_input_state.num_vertex_attributes = 4;
+    ci.vertex_shader = s_uprop_vs; ci.fragment_shader = s_uprop_ps;
+    ci.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    ci.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    ci.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    ci.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+    ci.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    ci.depth_stencil_state.compare_op = compare_op(func);
+    ci.depth_stencil_state.enable_depth_test = true;
+    ci.depth_stencil_state.enable_depth_write = true;
+    ci.target_info.color_target_descriptions = &color;
+    ci.target_info.num_color_targets = 1;
+    ci.target_info.has_depth_stencil_target = true;
+    ci.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+    s_uprop_pipe[func] = SDL_CreateGPUGraphicsPipeline(device(), &ci);
+    if (!s_uprop_pipe[func])
+        vgl_log(0, "props: the player's props' pipeline could not be made (%s)",
+                SDL_GetError());
+    return s_uprop_pipe[func];
+}
+
+/* [graphics] traced_shadows: each near player prop casts as an octahedron
+ * of its model's height and width. */
+static void user_shadow_proxies(const prop_inst_t *inst, const int *counts,
+                                const float *c)
+{
+    int id, i, at = 0;
+
+    for (id = 0; id < UPROP_MAX; id++) {
+        float sway, width;
+        int flags;
+
+        if (!counts[id])
+            continue;
+        props_user_shape(id, &sway, &width, &flags);
+        for (i = 0; i < counts[id]; i++) {
+            const prop_inst_t *e = &inst[at + i];
+            float dx = e->a[0] - c[21], dz = e->a[2] - c[23];
+
+            if ((flags & 2) || dx * dx + dz * dz > 600.0f * 600.0f)
+                continue;
+            proxy_octa(e, 0.0f, (flags & 16) ? -0.5f : 0.5f, 0.0f,
+                       width > 0.02f ? width : 0.02f, 0.5f,
+                       width > 0.02f ? width : 0.02f);
+        }
+        at += counts[id];
+    }
+}
+
+/* The player's props, in the props' pass: one instanced draw per prop and
+ * per 376 of them. vd as props_draw left it, the instances from vd[8]. */
+static void user_props_draw(SDL_GPURenderPass *pass, const prop_inst_t *inst,
+                            const int *counts, float (*vd)[4],
+                            size_t vd_bytes, const ps_data_t *ps)
+{
+    SDL_GPUGraphicsPipeline *pipe = uprop_pipeline(s_prop_depth_func);
+    int id, at = 0;
+
+    if (!pipe)
+        return;
+    SDL_BindGPUGraphicsPipeline(pass, pipe);
+    s_pass_pipe = pipe;
+    s_pass_bind_valid = 0;
+    SDL_PushGPUFragmentUniformData(s_cmd, 0, ps, sizeof *ps);
+    for (id = 0; id < UPROP_MAX; id++) {
+        umesh_t *m = &s_umesh[id];
+        SDL_GPUBufferBinding bb;
+        SDL_GPUTextureSamplerBinding tb;
+        float sway, width;
+        int flags, left = counts[id], i;
+
+        if (!left)
+            continue;
+        if (!m->made) {
+            at += left;
+            continue;
+        }
+        props_user_shape(id, &sway, &width, &flags);
+        bb.buffer = m->vbuf;
+        bb.offset = 0;
+        SDL_BindGPUVertexBuffers(pass, 0, &bb, 1);
+        tb.texture = m->tex;
+        tb.sampler = s_bark_smp;
+        SDL_BindGPUFragmentSamplers(pass, 0, &tb, 1);
+        vd[4][2] = sway;
+        vd[4][3] = (flags & 16) ? 1.0f : 0.0f;  /* hang = yes */
+        while (left > 0) {
+            int k = left > 376 ? 376 : left;
+
+            for (i = 0; i < k; i++) {
+                memcpy(vd[8 + i * 2], inst[at + i].a, 16);
+                memcpy(vd[8 + i * 2 + 1], inst[at + i].b, 16);
+            }
+            SDL_PushGPUVertexUniformData(s_cmd, 0, vd, (Uint32)vd_bytes);
+            SDL_DrawGPUPrimitives(pass, (Uint32)m->nverts, (Uint32)k, 0, 0);
+            at += k;
+            left -= k;
+        }
+    }
+}
+
 static void props_draw(void)
 {
     /* Vertices per prop, by draw group: palms, bushes, boulders, vines and
@@ -3042,8 +3533,9 @@ static void props_draw(void)
     static const unsigned k_verts[PROP_DRAW_GROUPS] = { 1704, 720, 288, 720,
                                                         288, 648 };
     static const float k_shape[PROP_DRAW_GROUPS] = { 0, 1, 2, 3, 4, 0 };
-    static prop_inst_t inst[32768];
+    static prop_inst_t inst[32768], uinst[8192];
     static float vd[GPU_BATCH_TRIANGLES * 12][4];
+    int ucounts[UPROP_MAX], nu = 0, seen, uid;
     float surface[4] = { (float)s_iw, (float)s_ih, 0.0f, 0.0f };
     int counts[PROP_DRAW_GROUPS], n, g, at = 0, i, have_bark;
     const float *c = cam_of_frame();
@@ -3054,15 +3546,25 @@ static void props_draw(void)
 
     if (!props_on() || !c)
         return;
-    n = s_prop_seen ? props_collect(c + 21, c + 12, inst, 32768, counts)
-                    : props_collect(c + 21, c + 12, inst, 0, counts);
+    seen = s_prop_seen;
+    n = seen ? props_collect(c + 21, c + 12, inst, 32768, counts)
+             : props_collect(c + 21, c + 12, inst, 0, counts);
+    nu = props_collect_user(c + 21, c + 12, uinst, seen ? 8192 : 0, ucounts);
     s_prop_seen = 0;
-    if (n <= 0)
+    if (n <= 0 && nu <= 0)
         return;
-    if (vgl_cfg.rt)
-        props_shadow_proxies(inst, counts, c);
-    /* Before the pass: the bark's first upload is a copy of its own. */
+    if (vgl_cfg.rt) {
+        if (n > 0)
+            props_shadow_proxies(inst, counts, c);
+        if (nu > 0)
+            user_shadow_proxies(uinst, ucounts, c);
+    }
+    /* Before the pass: the bark's first upload is a copy of its own, and
+     * so are the player's props' models and textures. */
     have_bark = bark_ready();
+    for (uid = 0; uid < UPROP_MAX && nu > 0; uid++)
+        if (ucounts[uid])
+            umesh_ready(uid);
     pipe = prop_pipeline(s_prop_depth_func);
     pass = pipe ? draw_pass_for(s_prop_buffer, s_prop_clip[0], s_prop_clip[1],
                                 s_prop_clip[2], s_prop_clip[3]) : NULL;
@@ -3116,6 +3618,8 @@ static void props_draw(void)
             left -= k;
         }
     }
+    if (nu > 0)
+        user_props_draw(pass, uinst, ucounts, vd, sizeof vd, &ps);
 }
 
 static void draw_triangle_impl(const float *a, const float *b, const float *c);
@@ -3771,8 +4275,13 @@ static int post_scene(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *pre,
         ps.u[0][2] = sw; ps.u[0][3] = sh;
         ps.u[1][0] = (unsigned)s_scale;
         {
-            /* 100% is a fifth of full light where none is traced. */
-            float amb = 0.20f * (float)vgl_cfg.rt_ambient / 100.0f;
+            /* 100% is two fifths of full light where none is traced. */
+            float amb = 0.40f * (float)vgl_cfg.rt_ambient / 100.0f;
+
+            /* No brighter than full light: past it, the dark would
+             * outshine the lit. */
+            if (amb > 1.0f)
+                amb = 1.0f;
 
             memcpy(&ps.u[1][1], &amb, 4);
         }

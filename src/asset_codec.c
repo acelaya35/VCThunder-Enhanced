@@ -145,6 +145,55 @@ static const struct { char letter; const char *name; } k_track_letters[] = {
     { 'Z', "Hydro Speedway" },
 };
 
+/* A course by its name as the player writes it ("Lost Island",
+ * lost_island, lostisland), its four-letter code (AMAZ) or its letter (J):
+ * the letter, upper case, or 0. */
+static void squash(const char *s, char *out, size_t cap)
+{
+    size_t n = 0;
+
+    for (; *s && n + 1 < cap; s++)
+        if ((*s >= 'a' && *s <= 'z') || (*s >= '0' && *s <= '9'))
+            out[n++] = *s;
+        else if (*s >= 'A' && *s <= 'Z')
+            out[n++] = (char)(*s - 'A' + 'a');
+    out[n] = 0;
+}
+
+char asset_track_letter(const char *name)
+{
+    char want[48], have[48];
+    size_t i, k;
+
+    squash(name, want, sizeof want);
+    if (!want[0])
+        return 0;
+    for (i = 0; i < sizeof k_track_letters / sizeof k_track_letters[0]; i++) {
+        squash(k_track_letters[i].name, have, sizeof have);
+        if (!strcmp(want, have) ||
+            (!want[1] && want[0] == k_track_letters[i].letter - 'A' + 'a'))
+            return k_track_letters[i].letter;
+    }
+    for (i = 0; i < sizeof k_tracks / sizeof k_tracks[0]; i++) {
+        squash(k_tracks[i].code, have, sizeof have);
+        if (!strcmp(want, have))
+            for (k = 0; k < sizeof k_track_letters / sizeof k_track_letters[0]; k++)
+                if (!strcmp(k_tracks[i].name, k_track_letters[k].name))
+                    return k_track_letters[k].letter;
+    }
+    return 0;
+}
+
+const char *asset_track_name(char letter)
+{
+    size_t i;
+
+    for (i = 0; i < sizeof k_track_letters / sizeof k_track_letters[0]; i++)
+        if (k_track_letters[i].letter == letter)
+            return k_track_letters[i].name;
+    return NULL;
+}
+
 /* Boat codes, with the damage (D...) and size (TINH/TINL) variants filed
  * under the boat they belong to. */
 static const code_name_t k_boats[] = {

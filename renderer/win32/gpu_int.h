@@ -53,7 +53,9 @@ typedef struct {
 /* DXBC that Microsoft's compiler made at build time (gpu_shader_dxbc.h). It is
  * never compiled here: under Wine and Proton d3dcompiler_47 is another HLSL
  * compiler, and it miscompiles this shader. */
-#define DXBC(entry) vgl_dxbc_##entry, sizeof vgl_dxbc_##entry
+/* The entry's name goes too: a shader in <root>\\shaders of that name is
+ * used in its place (shader_override, gpu.c). */
+#define DXBC(entry) #entry, vgl_dxbc_##entry, sizeof vgl_dxbc_##entry
 
 /* The SDL failures the lost-device detector counts (gpu.c). */
 enum {
@@ -89,7 +91,8 @@ SDL_GPUTexture *make_texture(SDL_GPUTextureFormat format,
                              SDL_GPUTextureUsageFlags usage,
                              unsigned w, unsigned h, unsigned levels);
 int  queue_texture_mips(SDL_GPUTexture *texture, int tmu, uint32_t dirty_mips);
-SDL_GPUShader *make_shader(const unsigned char *code, size_t size,
+SDL_GPUShader *make_shader(const char *name,
+                           const unsigned char *code, size_t size,
                            SDL_GPUShaderStage stage,
                            unsigned samplers, unsigned uniforms);
 SDL_GPUGraphicsPipeline *layer_pipeline(SDL_GPUShader *ps, int depth,
@@ -191,7 +194,8 @@ void rt_selftest(const float L[3], int *tested, int *blocked);
  * its textures); empty but for that pass. */
 extern SDL_GPUBuffer *g_quad_storage[2];
 extern unsigned g_quad_nstorage;
-SDL_GPUShader *make_shader_sb(const unsigned char *code, size_t size,
+SDL_GPUShader *make_shader_sb(const char *name,
+                              const unsigned char *code, size_t size,
                               SDL_GPUShaderStage stage, unsigned samplers,
                               unsigned storage, unsigned uniforms);
 
@@ -203,6 +207,9 @@ SDL_GPUShader *make_shader_sb(const unsigned char *code, size_t size,
 enum { PROP_PALMS, PROP_BUSHES, PROP_BOULDERS, PROP_VINES, PROP_COVER,
        PROP_GROUPS };
 #define PROP_KIND_COVER 9
+/* The player's props (src/user_props.c): kind PROP_KIND_USER0 + id. */
+#define PROP_KIND_USER0 16
+#define UPROP_MAX 32
 /* Drawn in one more group than placed: the far palm trees, with less
  * detail. */
 enum { PROP_PALMS_FAR = PROP_GROUPS, PROP_DRAW_GROUPS };
@@ -219,7 +226,16 @@ int  props_on(void);
  * game's own textures in place of the HD pictures while it is. */
 extern int g_vanilla;
 void texture_hd_refresh(void);
-void props_ground(const float P[3][3], int cls, const float cam[3]);
+void props_ground(const float P[3][3], int cls, const float cam[3],
+                  uint64_t tex_key);
+void props_texture_name(uint64_t key, const char *name);
+int  props_track(void);
+int  props_user_add(const int *params, int n);
+void props_user_texture(int id, uint64_t key);
+int  props_user_count(void);
+void props_user_shape(int id, float *sway, float *width, int *flags);
+int  props_collect_user(const float cam[3], const float rows[9],
+                        prop_inst_t *out, int max, int counts[UPROP_MAX]);
 void props_water(const float P[3][3]);
 void props_ground_seen(void);
 int  props_collect(const float cam[3], const float rows[9],

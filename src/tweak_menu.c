@@ -27,7 +27,7 @@ enum {
     OPT_MATERIAL, OPT_WATER, OPT_WATER_RED, OPT_WATER_GREEN, OPT_WATER_BLUE,
     OPT_WATER_CLARITY, OPT_PROPS, OPT_PROP_SIZE0,
     OPT_LIGHTS = OPT_PROP_SIZE0 + 8, OPT_RT, OPT_ANISOTROPY, OPT_FOG, OPT_AA,
-    OPT_LIGHT_STRENGTH, OPT_RT_AMBIENT
+    OPT_LIGHT_STRENGTH, OPT_RT_AMBIENT, OPT_LIGHT_RADIUS
 };
 
 enum { T_HEAD, T_BOOL, T_ENUM, T_NUM, T_POW2, T_SAVE, T_REVERT };
@@ -60,6 +60,8 @@ static item_t s_items[] = {
       FIELD_I(glowing_lights), 0, 0, 0 },
     { T_NUM, "Light strength", "light_strength", OPT_LIGHT_STRENGTH, 0, 300,
       10, NULL, FIELD_U(light_strength), 0, 0, 0 },
+    { T_NUM, "Light radius", "light_radius", OPT_LIGHT_RADIUS, 25, 300, 5,
+      NULL, FIELD_U(light_radius), 0, 0, 0 },
     { T_BOOL, "Material lighting", "material_lighting", OPT_MATERIAL, 0, 1, 1,
       NULL, FIELD_I(material_lighting), 0, 0, 0 },
     { T_BOOL, "Ambient occlusion", "ambient_occlusion", OPT_AO, 0, 1, 1, NULL,

@@ -754,6 +754,15 @@ void glide_speed_blur(int permille);
 void glide_sun_scope(int on);
 void glide_camera_source(uint32_t cam_va, uint32_t zscreen_va, float w_scale);
 void glide_prop_texture(int id, int w, int h, const uint8_t *rgba);
+void glide_texture_name(uint64_t key, const char *name);
+/* The player's props, props\\<name>\\prop.txt (user_props.c). */
+void user_props_load(void);
+unsigned materials_find_textures(const char *pattern,
+                                 void (*found)(uint64_t key, void *ctx),
+                                 void *ctx);
+int  glide_user_prop(const int *params, int nparams, const float *verts,
+                     int nverts, const uint8_t *rgba, int w, int h);
+void glide_user_prop_texture(int id, uint64_t key);
 void glide_set_emissive(uint64_t key, int w, int h, const uint8_t *rgba);
 void tex_mods_opened(const char *path, HANDLE h, DWORD access);
 BOOL tex_mods_readfile(HANDLE h, void *buf, DWORD n, DWORD *got,
@@ -997,6 +1006,7 @@ typedef struct {
     unsigned prop_vine_scale, prop_vine_variation; /* hanging vines: size, +/- %  */
     int  glowing_lights;    /* lights, lava and flames light the scene  */
     unsigned light_strength; /* how much light they give, %            */
+    unsigned light_radius;   /* how far it reaches, %                  */
     int  traced_shadows;    /* sunlight and ray-traced sun shadows      */
     unsigned rt_ambient;    /* its light where none is traced, %        */
     char frame_rate[4];   /* 30 | 60 | 120 | 240: 1, 3 or 7 in-betweens a tick */

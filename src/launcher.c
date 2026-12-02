@@ -2631,6 +2631,7 @@ static int setting_inert(unsigned index)
         !strncmp(d->key, "prop_", 5) ||
         !strcmp(d->key, "glowing_lights") ||
         !strcmp(d->key, "light_strength") ||
+        !strcmp(d->key, "light_radius") ||
         !strcmp(d->key, "rt_ambient") ||
         !strcmp(d->key, "traced_shadows"))
         return !_stricmp(renderer, "cpu");

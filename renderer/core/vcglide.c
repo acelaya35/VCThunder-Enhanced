@@ -372,6 +372,9 @@ void vgl_init(void)
     vgl_cfg.light_strength = (int)cfg_num("VCGLIDE_LIGHT_STRENGTH", 100);
     if (vgl_cfg.light_strength < 0) vgl_cfg.light_strength = 0;
     if (vgl_cfg.light_strength > 300) vgl_cfg.light_strength = 300;
+    vgl_cfg.light_radius   = (int)cfg_num("VCGLIDE_LIGHT_RADIUS", 100);
+    if (vgl_cfg.light_radius < 25) vgl_cfg.light_radius = 25;
+    if (vgl_cfg.light_radius > 300) vgl_cfg.light_radius = 300;
     vgl_cfg.rt             = cfg_num("VCGLIDE_RT", 0) != 0;
     vgl_cfg.rt_ambient     = (int)cfg_num("VCGLIDE_RT_AMBIENT", 100);
     if (vgl_cfg.rt_ambient < 0) vgl_cfg.rt_ambient = 0;

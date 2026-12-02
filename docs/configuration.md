@@ -201,7 +201,8 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   each frame they are gathered by place into up to 16 lights, each the colour of its own texture
   where it is drawn, that light the surfaces near them. Placed in the world from the game's
   camera. `light_strength` (0..300%, 100 by default; **Light strength** under Advanced and in
-  the F11 menu) sets how much light they give off. GPU only.
+  the F11 menu) sets how much light they give off. `light_radius` (25..300%, 100 by default; **Light radius**)
+  sets how far it reaches. GPU only.
 - `prop_density` (0..200%, 0 by default, which is none; the launcher's **Prop density** slider)
   stands 3D props on Hydro's ground: palm trees, bushes and ground cover (ferns, broad-leaved
   plants and grass tufts) on the grass, boulders on the sand and
@@ -210,6 +211,10 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   in the world from the game's camera, each on a grid fixed to the ground, so they stay where they
   are; the shader builds their shapes, and each kind is one instanced draw. They are lit by the
   sun, fogged as the game fogs, and hidden behind what stands before them. GPU only.
+  Your own props, any `.obj` model with a `.png` texture, grow beside them from `props\` beside
+  `VCThunder.exe`, on the ground, courses and textures each one's `prop.txt` names: see
+  [`props.md`](props.md). Your own shaders replace the built-in ones from `shaders\`: see
+  [`shaders.md`](shaders.md).
   Under the advanced settings, each of four groups -- trees (`prop_tree_`), ground cover, which
   is the bushes and the ferns, plants and tufts (`prop_cover_`), boulders (`prop_boulder_`) and
   vines (`prop_vine_`) -- has a `..._scale` (25..300%, 100 by default: its average size) and a
@@ -267,7 +272,7 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   image or three of its edges.
 
 **F11** during play opens the enhancements menu over the picture's top left: path tracing and
-its ambient light, glowing lights and their strength, material lighting, ambient occlusion, sun shafts, anti-aliasing, bloom, colour
+its ambient light, glowing lights and their strength and radius, material lighting, ambient occlusion, sun shafts, anti-aliasing, bloom, colour
 grading, the CRT effect, anisotropy, fog distance, Enhanced Water and its colour and opacity, and
 the props' density and sizes. **Up** and **Down** choose a row, **Left** and **Right** change it
 (held, they repeat), and each change shows at once. **Save to vcthunder.ini** (Enter) writes the
@@ -663,6 +668,7 @@ trims (§4.3.1).
 | `glowing_lights` | `false` | `true` \| `false`; boost flames, pickups, ramps, signs, buoys and lava light what is near, Hydro only, GPU only (§3.2) |
 | `rt_ambient` | `100` | 0..300, %; Path Tracing's light where neither sun nor sky reaches, as in caves (§3.2) |
 | `light_strength` | `100` | 0..300, %; how much light Glowing lights give off onto what is near them (§3.2) |
+| `light_radius` | `100` | 25..300, %; how far that light reaches (§3.2) |
 | `prop_density` | `0` | 0..200, %; palm trees, bushes, boulders and vines on Hydro's ground, GPU only (§3.2) |
 | `prop_tree_scale` | `100` | 25..300, %; the palm trees' average size (§3.2) |
 | `prop_tree_variation` | `13` | 0..90, %; how far each of the palm trees strays from that size, either way (§3.2) |

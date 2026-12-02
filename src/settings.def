@@ -183,6 +183,13 @@ SETTING("graphics", "light_strength",
              WARNING_NONE,
              "How much light Glowing lights' flames, pickups, signs, buoys "
              "and lava give off onto what is around them."))
+SETTING("graphics", "light_radius",
+        STORE(VCT_STORE_UINT, light_radius, "100", NULL, 25, 300),
+        SHOW(GROUP_GFX_PICTURE, "Light radius", ST_UINT,
+             SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
+             WARNING_NONE,
+             "How far Glowing lights' light reaches from the flames, pickups, "
+             "signs, buoys and lava that give it off."))
 SETTING("graphics", "prop_density",
         STORE(VCT_STORE_UINT, prop_density, "0", NULL, 0, 200),
         SHOW(GROUP_GFX_PICTURE, "Prop density", ST_UINT,

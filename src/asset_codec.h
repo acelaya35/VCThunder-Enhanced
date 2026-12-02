@@ -157,6 +157,11 @@ void rgba_shrink(const uint8_t *src, uint32_t w, uint32_t h, uint8_t *dst,
 int wms_parse(const uint8_t *f, size_t n, tex_info_t *t);
 
 /* ---- PNG ---------------------------------------------------------------- */
+/* A Hydro course's letter (the second of its textures' names) from its
+ * name, code or letter, 0 if none; and its name from the letter. */
+char asset_track_letter(const char *name);
+const char *asset_track_name(char letter);
+
 /* RGBA8 in, a PNG out (deflate with fixed codes). */
 int png_write(abuf_t *out, const uint8_t *rgba, uint32_t w, uint32_t h);
 /* Any non-interlaced 8- or 16-bit PNG to RGBA8; *rgba is malloc'd. A

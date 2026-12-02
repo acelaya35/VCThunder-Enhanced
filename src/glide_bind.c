@@ -590,6 +590,8 @@ static void vcglide_configure(void)
         SetEnvironmentVariableA("VCGLIDE_RT_AMBIENT", wv);
         snprintf(wv, sizeof wv, "%u", g_cfg.light_strength);
         SetEnvironmentVariableA("VCGLIDE_LIGHT_STRENGTH", wv);
+        snprintf(wv, sizeof wv, "%u", g_cfg.light_radius);
+        SetEnvironmentVariableA("VCGLIDE_LIGHT_RADIUS", wv);
         SetEnvironmentVariableA("VCGLIDE_RT",
                                 g_cfg.traced_shadows ? "1" : "0");
     }
@@ -695,6 +697,47 @@ void glide_camera_source(uint32_t cam_va, uint32_t zscreen_va, float w_scale)
     if (fn)
         fn((const float *)(uintptr_t)cam_va,
            (const float *)(uintptr_t)zscreen_va, w_scale);
+}
+
+void glide_texture_name(uint64_t key, const char *name)
+{
+    typedef void (__stdcall *name_fn)(uint32_t, uint32_t, const char *);
+    static name_fn fn;
+    static int looked;
+
+    if (!looked && s_glide) {
+        looked = 1;
+        fn = (name_fn)(void *)GetProcAddress(s_glide, "vglSetTextureName@12");
+    }
+    if (fn && key && name)
+        fn((uint32_t)key, (uint32_t)(key >> 32), name);
+}
+
+int glide_user_prop(const int *params, int nparams, const float *verts,
+                    int nverts, const uint8_t *rgba, int w, int h)
+{
+    typedef int (__stdcall *up_fn)(const int *, int, const float *, int,
+                                   const void *, int, int);
+    up_fn fn;
+
+    if (!s_glide)
+        return -1;
+    fn = (up_fn)(void *)GetProcAddress(s_glide, "vglAddUserProp@28");
+    return fn ? fn(params, nparams, verts, nverts, rgba, w, h) : -1;
+}
+
+void glide_user_prop_texture(int id, uint64_t key)
+{
+    typedef void (__stdcall *upt_fn)(int, uint32_t, uint32_t);
+    static upt_fn fn;
+    static int looked;
+
+    if (!looked && s_glide) {
+        looked = 1;
+        fn = (upt_fn)(void *)GetProcAddress(s_glide, "vglUserPropTexture@12");
+    }
+    if (fn)
+        fn(id, (uint32_t)key, (uint32_t)(key >> 32));
 }
 
 void glide_prop_texture(int id, int w, int h, const uint8_t *rgba)

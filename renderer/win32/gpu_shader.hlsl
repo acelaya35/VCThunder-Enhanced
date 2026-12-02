@@ -1963,9 +1963,20 @@ MainPSOut prop_ps(PropOut i)
             float3 bark = tex0.Sample(smp0, float2(i.tuv.x * 2.0, i.tuv.y * 0.72)).rgb;
             alb = bark * 1.1 * (0.85 + 0.15 * seam);
         } else {
-            /* Bark of its own: a dark seam at each ring, grain between. */
-            float grain = w_noise(float2(i.tuv.x * 24.0, i.tuv.y * 3.0));
-            alb *= (0.62 + 0.38 * seam) * (0.85 + 0.3 * grain);
+            /* Bark of its own: each ring a band of old leaf bases, their
+             * scars crossing in diamonds, a dark seam between rings, and
+             * fibres running up it; greyer and paler toward the ground. */
+            float u = i.tuv.x * 10.0;
+            float dia = abs(frac(u + ring) - 0.5) + abs(frac(u - ring) - 0.5);
+            float scar = smoothstep(0.42, 0.5, dia);
+            float fib = w_noise(float2(i.tuv.x * 60.0, i.tuv.y * 2.0));
+            float blot = w_noise(float2(i.tuv.x * 6.0, i.tuv.y * 0.7));
+            float3 dark = float3(0.24, 0.17, 0.11), light = float3(0.55, 0.45, 0.33);
+            float3 bark = lerp(dark, light, 0.35 + 0.45 * fib + 0.2 * blot);
+            bark *= (0.55 + 0.45 * seam) * (1.0 - 0.28 * scar);
+            float low = saturate(1.0 - i.tuv.y / 5.0);
+            bark = lerp(bark, dot(bark, float3(0.33, 0.34, 0.33)) * float3(1.08, 1.04, 1.0), 0.35 * low);
+            alb = bark * 1.25;
         }
     } else if (mat == 4) {
         /* A vine's leaf: a pointed oval cut from its quad, veined. */
@@ -1990,6 +2001,102 @@ MainPSOut prop_ps(PropOut i)
                (0.9 + 0.2 * w_noise(i.tuv.xy * float2(6.0, 18.0)));
     }
     float3 c = alb * (0.30 + 0.22 * sky + 0.78 * diff);
+    uint3 src = uint3(clamp(c * 255.0 + 0.5, 0.0, 255.0));
+    float oow = 1.0 / max(i.w, 1.0e-3);
+    if (pd[6].w != 0) {
+        uint ff = fog_factor_i(oow * asfloat(pd[18].y));
+        uint fog_color = pd[7].x;
+        uint3 fc = uint3((fog_color >> 16) & 255, (fog_color >> 8) & 255, fog_color & 255);
+        src = uint3(int3(src) + (int3(fc) - int3(src)) * int(ff) / 255);
+    }
+    o.color = float4(float3(src) / 255.0, 1.0);
+    o.depth = float(min(wdepth_i(oow), 65535u)) / 65535.0;
+    return o;
+}
+
+/* ---- The player's props (props\<name>\prop.txt) --------------------------
+ * A model of the player's, as a vertex buffer (position stood on its base
+ * at a height of 1, facing, and its texture's u and v), drawn instanced as
+ * the built-in props are: vd as prop_vs's, vd[4].z its sway. */
+struct UPropIn
+{
+    float3 p   : TEXCOORD0;
+    float3 n   : TEXCOORD1;
+    float2 uv  : TEXCOORD2;
+    float3 col : TEXCOORD3;             /* the .obj's vertex colour, or 1   */
+};
+
+PropOut user_prop_vs(UPropIn v, uint inst : SV_InstanceID)
+{
+    PropOut o;
+    float4 ia = vd[8 + inst * 2], ib = vd[8 + inst * 2 + 1];
+    float seed = frac(ia.w * 0.159155) * 61.0 + 1.0;
+    float fade = saturate(frac(ib.y) / 0.9);
+    float3 wp, wn;
+    float fl;
+    if (vd[4].w > 0.5) {
+        /* Hanging (hang = yes): from its top, onto the face it grows on,
+         * z out along the face's facing, as the built-in vines. */
+        float3 out_d = normalize(float3(ib.z, 0.0, ib.w) + float3(1e-4, 0.0, 0.0));
+        float3 along = float3(-out_d.z, 0.0, out_d.x);
+        wp = (along * v.p.x + float3(0.0, v.p.y, 0.0) + out_d * v.p.z) * ib.x;
+        wn = along * v.n.x + float3(0.0, v.n.y, 0.0) + out_d * v.n.z;
+        fl = saturate(-v.p.y);
+    } else {
+        float cy = cos(ia.w), sy = sin(ia.w);
+        wp = float3(v.p.x * cy - v.p.z * sy, v.p.y, v.p.x * sy + v.p.z * cy) * ib.x;
+        wn = float3(v.n.x * cy - v.n.z * sy, v.n.y, v.n.x * sy + v.n.z * cy);
+        fl = saturate(v.p.y);
+    }
+    /* The wind, as the built-in props have it: more the further from where
+     * it is fixed; sway 100% moves it as a palm moves. */
+    float t = vd[4].x, phase = dot(ia.xz, float2(0.013, 0.017)) + seed;
+    float gust = 0.45 + 0.35 * sin(t * 1.4 + phase) +
+                 0.30 * sin(t * 3.1 + phase * 1.7) +
+                 0.15 * sin(t * 5.3 + phase * 2.3);
+    float3 wind_d = normalize(float3(1.0, 0.0, 0.35));
+    float3 side_d = float3(-wind_d.z, 0.0, wind_d.x);
+    float amp = 0.056 * vd[4].z;
+    wp += (wind_d * (fl * fl * amp * gust) +
+           side_d * (fl * fl * amp * 0.35 * sin(t * 1.9 + phase * 1.3))) * ib.x;
+    wp += ia.xyz;
+    float3 rel = wp - float3(vd[0].w, vd[1].w, vd[2].w);
+    float3 cv = float3(dot(rel, vd[0].xyz), dot(rel, vd[1].xyz), dot(rel, vd[2].xyz));
+    float3 P = float3(cv.x, -cv.y, cv.z) * vd[3].x;
+    float wz = P.z;
+    float2 pxw = vd[3].zw * wz + P.xy * vd[3].y;
+    o.pos = float4(pxw.x * (2.0 / vs_surface.x) - wz,
+                   wz - pxw.y * (2.0 / vs_surface.y), (wz - 8.0) * 0.5, wz);
+    o.n = wn;
+    o.col = v.col * (0.94 + 0.12 * prop_rand(seed, 77.0));
+    o.w = wz;
+    o.wpos = wp;
+    o.tuv = float3(v.uv, 0.0);
+    o.fade = fade;
+    return o;
+}
+
+MainPSOut user_prop_ps(PropOut i)
+{
+    MainPSOut o;
+    static const float k_bayer[16] = {
+        0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0,
+        3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0,
+    };
+    uint2 bp = uint2(i.pos.xy) & 3u;
+    if (i.fade < (k_bayer[bp.y * 4 + bp.x] + 0.5) / 16.0)
+        discard;
+    float4 tc = tex0.Sample(smp0, i.tuv.xy);
+    if (tc.a < 0.5)
+        discard;
+    float3 N = normalize(i.n);
+    float3 V = normalize(float3(asfloat(pd[21].w), asfloat(pd[22].w), asfloat(pd[23].w)) - i.wpos);
+    if (dot(N, V) < 0.0)
+        N = -N;
+    float3 L = asfloat(pd[20].xyz);
+    float diff = saturate(dot(N, L));
+    float sky = 0.5 + 0.5 * N.y;
+    float3 c = tc.rgb * i.col * (0.30 + 0.22 * sky + 0.78 * diff);
     uint3 src = uint3(clamp(c * 255.0 + 0.5, 0.0, 255.0));
     float oow = 1.0 / max(i.w, 1.0e-3);
     if (pd[6].w != 0) {

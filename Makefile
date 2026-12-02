@@ -274,12 +274,15 @@ $(VGL_DEF): renderer/api/entries.def Makefile
 	   echo "    vglVanilla@4 = vglVanilla@4"; \
 	   echo "    vglSetOption@8 = vglSetOption@8"; \
 	   echo "    vglMenuImage@12 = vglMenuImage@12"; \
+	   echo "    vglSetTextureName@12 = vglSetTextureName@12"; \
+	   echo "    vglAddUserProp@28 = vglAddUserProp@28"; \
+	   echo "    vglUserPropTexture@12 = vglUserPropTexture@12"; \
 	   echo "    vglSetMaterialClass@12 = vglSetMaterialClass@12"; \
 	   echo "    vglCameraSource@12 = vglCameraSource@12"; \
 	   echo "    vglSetPropTexture@16 = vglSetPropTexture@16"; \
 	   echo "    vglSetEmissive@20 = vglSetEmissive@20"; \
 	   echo "    _grLfbReadRegion@28 = grLfbReadRegion@28"; } > $@
-	@echo "generated $@ ($$(grep -c '^VGL_ENTRY' $<) game entry points + 19)"
+	@echo "generated $@ ($$(grep -c '^VGL_ENTRY' $<) game entry points + 22)"
 
 # THE CHD IMPORTER'S TWO THIRD-PARTY DECODERS, fetched by `make deps` like SDL3
 # and never committed: zlib's inflate (zlib licence) for a CHD's `zlib` hunks,
@@ -1017,6 +1020,15 @@ PACKDIR := $(RUN)/vcthunder
 pack: $(EXE) $(DLL) $(VGL_DLL) $(SDL3_RUNTIME_OUT)
 	@mkdir -p $(PACKDIR)/data $(PACKDIR)/save
 	@cp $(EXE) $(DLL) $(VGL_DLL) $(SDL3_RUNTIME_OUT) $(PACKDIR)/
+	@mkdir -p $(PACKDIR)/shaders/reference
+	@cp renderer/win32/gpu_shader.hlsl $(PACKDIR)/shaders/reference/gpu_shader.hlsl
+	@cp docs/shaders.md $(PACKDIR)/shaders/README.md
+	@mkdir -p $(PACKDIR)/props
+	@cp docs/props.md $(PACKDIR)/props/README.md
+	@# The built-in props as examples of the player's own (tools/export-props.py).
+	@if [ ! -f $(PACKDIR)/props/_examples/palm/palm.obj ] || \
+	    [ tools/export-props.py -nt $(PACKDIR)/props/_examples/palm/palm.obj ]; then \
+	  $(PYTHON) tools/export-props.py $(PACKDIR)/props/_examples; fi
 	@echo "staged $(PACKDIR)"
 	@$(MAKE) --no-print-directory pack-cfg RUNDIR=$(PACKDIR)
 	@if grep -q "^data_dir = data$$" $(PACKDIR)/vcthunder.ini 2>/dev/null; then \

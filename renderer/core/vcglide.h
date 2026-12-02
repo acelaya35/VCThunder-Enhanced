@@ -58,6 +58,7 @@ typedef struct {
                                  * +/- variation, % each                     */
     int      lights;            /* glowing lights: emissive surfaces light   */
     int      light_strength;    /* how much light they give, %: 0..300       */
+    int      light_radius;      /* how far it reaches, %: 25..300            */
     int      rt;                /* sunlight and ray-traced sun shadows       */
     int      rt_ambient;        /* its light where none is traced, %: 0..300 */
     int      anisotropy;        /* 1 (Glide's own LOD) .. 16: the GPU
