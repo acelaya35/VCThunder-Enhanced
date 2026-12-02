@@ -27,7 +27,7 @@ cbuffer VSSurface : register(b1, space1)
 
 cbuffer PSData : register(b0, space3)
 {
-    uint4 pd[56];
+    uint4 pd[58];
 };
 
 Texture2D tex0 : register(t0, space2);
@@ -640,6 +640,12 @@ uint4 water_fall(uint4 tex, float2 px, float oow, float time)
                  uint(clamp(a * 255.0 + 0.5, 0.0, 255.0)));
 }
 
+/* [graphics] traced_shadows: sunlight. The sky's share is more for what
+ * faces up (0.16 to 0.32), the sun's 0.70 by facing; shadow_mask_ps takes
+ * the sun's away where it is blocked, so both must agree. */
+float rt_sky(float3 N) { return 0.16 + 0.16 * saturate(N.y * 0.5 + 0.5); }
+float rt_light(float3 N, float ndl) { return rt_sky(N) + 0.70 * ndl; }
+
 MainPSOut main_ps(MainOut i)
 {
     MainPSOut o;
@@ -761,6 +767,25 @@ MainPSOut main_ps(MainOut i)
         }
     }
 
+    /* [graphics] traced_shadows: the game's own shading (its iterated
+     * colour) on solid textured 3D surfaces replaced by sunlight: an even
+     * sky, and the sun by the surface's facing (pd[56], in the world). The
+     * shadow pass takes the sun away where it is blocked. */
+    if ((pd[20].y & 52u) == 52u && f0.x != 0 &&
+        !(ddx(i.oow) == 0.0 && ddy(i.oow) == 0.0)) {
+        uint rcl = (pd[19].x >> 28) & 7u;
+        if (rcl != 1u && rcl != 2u && rcl != 6u) {
+            float3 W = w_world_ray(i.pos.xy, i.oow) + w_camera();
+            float3 Ng = cross(ddx(W), ddy(W));
+            float ngl = length(Ng);
+            Ng = ngl > 0.0 ? Ng / ngl : float3(0.0, 1.0, 0.0);
+            if (dot(Ng, W - w_camera()) > 0.0)
+                Ng = -Ng;
+            float ndl = saturate(dot(Ng, asfloat(pd[56].xyz)));
+            uint lv = uint(clamp(rt_light(Ng, ndl) * 255.0 + 0.5, 0.0, 255.0));
+            iter.rgb = uint3(lv, lv, lv);
+        }
+    }
     uint4 k = uint4((constant_color >> 16) & 255,
                     (constant_color >> 8) & 255,
                     constant_color & 255, constant_color >> 24);
@@ -1966,4 +1991,242 @@ MainPSOut prop_ps(PropOut i)
     o.color = float4(float3(src) / 255.0, 1.0);
     o.depth = float(min(wdepth_i(oow), 65535u)) / 65535.0;
     return o;
+}
+
+/* ---- [graphics] traced_shadows: the shadow pass -------------------------
+ * tex0 the scene, tex1 the depth target; pd[0] (the scene's size, the
+ * raster's origin in the depth target), pd[1] (the picture's centre and
+ * focal length in target pixels, world units per w), pd[2..4] the camera's
+ * rows and position, pd[5] the sun in the world. The frame's world is the
+ * hierarchy gpu_rt.c builds: two float4 a node, three a triangle. */
+StructuredBuffer<float4> rt_nodes : register(t2, space2);
+StructuredBuffer<float4> rt_tris  : register(t3, space2);
+
+float3 sh_world(int2 p)
+{
+    float d = tex1.Load(int3(int2(pd[0].zw) + p, 0)).r;
+    float w = depth_w(d);
+    float2 c = asfloat(pd[1].xy);
+    float f = asfloat(pd[1].z);
+    float3 v = float3((float(p.x) + 0.5 - c.x) * (w / f),
+                      -(float(p.y) + 0.5 - c.y) * (w / f), w) * asfloat(pd[1].w);
+    return v.x * asfloat(pd[2].xyz) + v.y * asfloat(pd[3].xyz) +
+           v.z * asfloat(pd[4].xyz) +
+           float3(asfloat(pd[2].w), asfloat(pd[3].w), asfloat(pd[4].w));
+}
+
+/* Any triangle between o and o + d * tmax. */
+bool sh_blocked(float3 o, float3 d, float tmax)
+{
+    float3 inv = 1.0 / (abs(d) > 1.0e-6 ? d : float3(1.0e-6, 1.0e-6, 1.0e-6));
+    uint stack[48];
+    int sp = 0;
+    stack[sp++] = 0;
+    [loop] while (sp > 0) {
+        uint ni = stack[--sp];
+        float4 a = rt_nodes[ni * 2], b = rt_nodes[ni * 2 + 1];
+        float3 t0 = (a.xyz - o) * inv, t1 = (b.xyz - o) * inv;
+        float3 tmn = min(t0, t1), tmx = max(t0, t1);
+        float tn = max(max(tmn.x, tmn.y), max(tmn.z, 0.0));
+        float tf = min(min(tmx.x, tmx.y), min(tmx.z, tmax));
+        if (tn > tf)
+            continue;
+        uint first = asuint(a.w), cnt = asuint(b.w);
+        if (cnt == 0) {
+            if (sp < 46) {
+                stack[sp++] = first;
+                stack[sp++] = first + 1;
+            }
+            continue;
+        }
+        [loop] for (uint k = 0; k < cnt; k++) {
+            uint ti = (first + k) * 3;
+            float3 v0 = rt_tris[ti].xyz, e1 = rt_tris[ti + 1].xyz, e2 = rt_tris[ti + 2].xyz;
+            float3 pv = cross(d, e2);
+            float det = dot(e1, pv);
+            if (abs(det) < 1.0e-9)
+                continue;
+            float id = 1.0 / det;
+            float3 tv = o - v0;
+            float u = dot(tv, pv) * id;
+            if (u < 0.0 || u > 1.0)
+                continue;
+            float3 qv = cross(tv, e1);
+            float vv = dot(d, qv) * id;
+            if (vv < 0.0 || u + vv > 1.0)
+                continue;
+            float t = dot(e2, qv) * id;
+            if (t > 0.05 && t < tmax)
+                return true;
+        }
+    }
+    return false;
+}
+
+/* The mask, at the raster's own size (pd[6].x target pixels to one of
+ * its pixels): .r what part of each pixel's light stays, .g and .b its
+ * distance (log2 of its w, 16 bits) for the next frame to find it by.
+ *
+ * Each frame, each pixel traces one ray to a random point of the sun's
+ * disc (soft shadows: a penumbra that widens with the distance to what
+ * casts it) and two to the sky about its facing, out to 260 units (what
+ * of the sky it can see: dark under arches, in tunnels and in corners).
+ * The answer is blended with the last frames' at the same place in the
+ * world (tex0, the last mask; pd[7..9] the last camera, pd[6].z whether
+ * there is a last), so the few rays settle over some frames. pd[6].y the
+ * frame's number, for the random points. */
+float sh_rand(uint2 p, uint frame, uint k)
+{
+    uint h = p.x * 1973u + p.y * 9277u + frame * 26699u + k * 3191u;
+    h = (h ^ 61u) ^ (h >> 16);
+    h *= 9u;
+    h ^= h >> 4;
+    h *= 0x27d4eb2du;
+    h ^= h >> 15;
+    return float(h & 0xffffu) / 65536.0;
+}
+
+float2 sh_enc_w(float w)
+{
+    float v = saturate(log2(max(w, 1.0)) / 24.0) * 65535.0;
+    return float2(floor(v / 256.0), fmod(floor(v), 256.0)) / 255.0;
+}
+
+float sh_dec_w(float2 e)
+{
+    float v = round(e.x * 255.0) * 256.0 + round(e.y * 255.0);
+    return exp2(v / 65535.0 * 24.0);
+}
+
+float4 shadow_ps(CopyOut i) : SV_Target0
+{
+    int st = int(max(pd[6].x, 1u));
+    uint2 mp = uint2(i.pos.xy);
+    int2 p = int2(mp) * st + st / 2;
+    int2 hi = int2(pd[0].xy) - 1;
+    p = min(p, hi);
+    float d = tex1.Load(int3(int2(pd[0].zw) + p, 0)).r;
+    if (d >= 0.99998)
+        return float4(1.0, 1.0, 1.0, 1.0);  /* nothing drawn: sky */
+    float wg = depth_w(d);
+    float3 cam = float3(asfloat(pd[2].w), asfloat(pd[3].w), asfloat(pd[4].w));
+    float3 W = sh_world(p);
+    float3 ax = sh_world(min(p + int2(st, 0), hi)) - W;
+    float3 bx = W - sh_world(max(p - int2(st, 0), int2(0, 0)));
+    float3 ay = sh_world(min(p + int2(0, st), hi)) - W;
+    float3 by = W - sh_world(max(p - int2(0, st), int2(0, 0)));
+    float3 dx = dot(ax, ax) < dot(bx, bx) ? ax : bx;
+    float3 dy = dot(ay, ay) < dot(by, by) ? ay : by;
+    float3 N = cross(dx, dy);
+    float nl = length(N);
+    float2 ew = sh_enc_w(wg);
+    if (!(nl > 0.0))
+        return float4(1.0, ew, 1.0);
+    N /= nl;
+    if (dot(N, W - cam) > 0.0)
+        N = -N;
+    uint frame = pd[6].y;
+    /* The last frames' answer at the same place in the world. */
+    bool have_h = false;
+    float hist = 1.0;
+    if (pd[6].z != 0) {
+        float3 r = W - float3(asfloat(pd[7].w), asfloat(pd[8].w), asfloat(pd[9].w));
+        float3 v = float3(dot(r, asfloat(pd[7].xyz)), dot(r, asfloat(pd[8].xyz)),
+                          dot(r, asfloat(pd[9].xyz)));
+        float s = asfloat(pd[1].w), f = asfloat(pd[1].z);
+        float pz = v.z / s;
+        if (pz > 1.0) {
+            float2 c = asfloat(pd[1].xy);
+            float2 q = c + float2(v.x, -v.y) / s * (f / pz);
+            int2 mq = int2(floor(q / float(st)));
+            int2 mh = int2(pd[0].xy) / st - 1;
+            if (all(mq >= 0) && all(mq <= mh)) {
+                float4 h = tex0.Load(int3(mq, 0));
+                if (abs(sh_dec_w(h.gb) / pz - 1.0) < 0.04) {
+                    have_h = true;
+                    hist = h.r;
+                }
+            }
+        }
+    }
+    /* Half the pixels each frame, in a checkerboard: the others keep what
+     * they had, where they had it. */
+    if (have_h && ((mp.x + mp.y + frame) & 1u) != 0u)
+        return float4(hist, ew, 1.0);
+    float3 L = asfloat(pd[5].xyz);
+    float ndl = saturate(dot(N, L));
+    float dist = length(W - cam);
+    float bias = 0.5 + dist * 0.004;
+    float3 O = W + N * bias;
+
+    /* The sun: a point of its disc (about 1.5 degrees across). */
+    float sunvis = 0.0;
+    if (ndl > 0.02) {
+        float3 t = normalize(cross(L, abs(L.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0)));
+        float3 b = cross(L, t);
+        float r = sqrt(sh_rand(mp, frame, 1u)) * 0.013;
+        float a = sh_rand(mp, frame, 2u) * 6.2831853;
+        float3 Lj = normalize(L + t * (r * cos(a)) + b * (r * sin(a)));
+        sunvis = sh_blocked(O + Lj * bias, Lj, 4000.0) ? 0.0 : 1.0;
+    }
+    /* The sky: a ray about the facing, weighted by it (cosine), out to
+     * 150. What goes below the horizon meets the ground the game has not
+     * drawn: it sees little sky. With no light bounced yet, what sees no
+     * sky keeps 45% of the sky's light. */
+    float3 t2 = normalize(cross(N, abs(N.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0)));
+    float3 b2 = cross(N, t2);
+    float u1 = sh_rand(mp, frame, 3u), u2 = sh_rand(mp, frame, 4u);
+    float rr = sqrt(u1), ph = u2 * 6.2831853;
+    float3 sdir = normalize(t2 * (rr * cos(ph)) + b2 * (rr * sin(ph)) +
+                            N * sqrt(max(0.0, 1.0 - u1)));
+    float skyvis = sdir.y < -0.05 ? 0.25 : (sh_blocked(O, sdir, 150.0) ? 0.0 : 1.0);
+    skyvis = lerp(0.45, 1.0, skyvis);
+    /* What it now gets, as a part of what the scene was lit with. */
+    float sky = rt_sky(N);
+    float keep = (sky * skyvis + 0.70 * ndl * sunvis) / max(rt_light(N, ndl), 1.0e-3);
+
+    if (have_h)
+        keep = lerp(hist, keep, 0.15);
+    return float4(saturate(keep), ew, 1.0);
+}
+
+/* The mask smoothed where the distance agrees (within 5%): a 5 by 5
+ * weighted blur at the mask's own size, so the few rays' grain goes
+ * without blurring one surface into another. tex0 the mask; pd[0].xy its
+ * size. */
+float4 shadow_filter_ps(CopyOut i) : SV_Target0
+{
+    int2 p = int2(i.pos.xy);
+    int2 hi = int2(pd[0].xy) - 1;
+    float4 c = tex0.Load(int3(p, 0));
+    float w0 = sh_dec_w(c.gb);
+    float sum = 0.0, wsum = 0.0;
+    [unroll] for (int y = -2; y <= 2; y++)
+    [unroll] for (int x = -2; x <= 2; x++) {
+        float4 h = tex0.Load(int3(clamp(p + int2(x, y), int2(0, 0), hi), 0));
+        float wt = exp(-0.35 * float(x * x + y * y));
+        if (abs(sh_dec_w(h.gb) / w0 - 1.0) > 0.05)
+            wt = 0.0;
+        sum += h.r * wt;
+        wsum += wt;
+    }
+    return float4(wsum > 0.0 ? sum / wsum : c.r, c.gb, 1.0);
+}
+
+/* The mask over the scene: tex0 the scene, tex1 the mask; pd[0].xy the
+ * scene's size, pd[0].zw the mask's, pd[1].x target pixels to a mask
+ * pixel. */
+float4 shadow_apply_ps(CopyOut i) : SV_Target0
+{
+    int2 p = int2(i.pos.xy);
+    float4 m = tex0.Load(int3(p, 0));
+    float st = float(max(pd[1].x, 1u));
+    int2 mh = int2(pd[0].zw) - 1;
+    float2 q = (float2(p) + 0.5) / st;
+    float keep = tex_bilinear(tex1, q, mh).r * 0.4 +
+                 (tex_bilinear(tex1, q + float2(0.9, 0.0), mh).r +
+                  tex_bilinear(tex1, q - float2(0.9, 0.0), mh).r +
+                  tex_bilinear(tex1, q + float2(0.0, 0.9), mh).r +
+                  tex_bilinear(tex1, q - float2(0.0, 0.9), mh).r) * 0.15;
+    return float4(m.rgb * keep, m.a);
 }

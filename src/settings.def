@@ -153,6 +153,14 @@ SETTING("graphics", "water_effects",
              "Clear water over a riverbed of sand and boulders, with "
              "caustics and sky reflections, and falling water on the "
              "waterfalls. Hydro Thunder only; graphics card only."))
+SETTING("graphics", "traced_shadows",
+        STORE(VCT_STORE_BOOL, traced_shadows, "false", NULL, 0, 0),
+        SHOW(GROUP_GFX_PICTURE, "Path Tracing", ST_BOOL, SF_UNSHIPPED,
+             WARNING_NONE,
+             "The game's painted-on shading is replaced by traced light: soft "
+             "sun shadows, and sky light that tunnels, arches and corners "
+             "block. Demanding at high render scales. Hydro Thunder only; "
+             "graphics card only."))
 SETTING("graphics", "glowing_lights",
         STORE(VCT_STORE_BOOL, glowing_lights, "false", NULL, 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Glowing lights", ST_BOOL, SF_UNSHIPPED,

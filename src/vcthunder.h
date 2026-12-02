@@ -988,6 +988,7 @@ typedef struct {
     unsigned water_clarity; /* how much of the bed shows, %             */
     unsigned prop_density;  /* trees, bushes, boulders, vines: %; 0 none */
     int  glowing_lights;    /* lights, lava and flames light the scene  */
+    int  traced_shadows;    /* sunlight and ray-traced sun shadows      */
     char frame_rate[4];   /* 30 | 60 | 120 | 240: 1, 3 or 7 in-betweens a tick */
     char vsync[8];        /* auto | off: tear-free presentation, or immediate */
     /* Which entry of the GAME'S OWN video-mode table _init3dfx_Init selects.

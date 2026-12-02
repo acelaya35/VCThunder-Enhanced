@@ -84,7 +84,19 @@ static SDL_GPUSampler *s_bezel_sampler;
 static SDL_GPUShader *s_gamma_ps, *s_aa_ps;
 static SDL_GPUShader *s_bloom_down_ps, *s_bloom_blur_ps, *s_post_final_ps;
 static SDL_GPUShader *s_crt_ps;
-static SDL_GPUShader *s_ao_ps, *s_depth_fx_ps;
+static SDL_GPUShader *s_ao_ps, *s_depth_fx_ps, *s_shadow_ps, *s_shadow_apply_ps;
+static SDL_GPUGraphicsPipeline *s_shadow_pipe, *s_shadow_apply_pipe;
+static SDL_GPUTexture *s_shadow_tex, *s_shadow_hist, *s_shadow_filt;
+static SDL_GPUShader *s_shadow_filter_ps;
+static SDL_GPUGraphicsPipeline *s_shadow_filter_pipe;
+static float s_shadow_cam[24];          /* the camera of the last mask      */
+static int s_shadow_have;
+/* Diagnostic: the shadow mask read back now and then, and how the water
+ * is drawn, for the log. */
+static SDL_GPUTransferBuffer *s_mask_dl;
+static uint64_t s_mask_pending;
+static unsigned s_mask_w, s_mask_h;
+static int s_water_seen, s_water_zmask, s_water_zmode, s_water_bsrc, s_water_bdst;
 static SDL_GPUShader *s_sky_mask_ps, *s_sun_find_ps, *s_shafts_ps;
 static SDL_GPUGraphicsPipeline *s_ao_pipe, *s_depth_fx_pipe;
 static SDL_GPUGraphicsPipeline *s_sky_mask_pipe, *s_sun_find_pipe;
@@ -131,6 +143,11 @@ static void post_release(void)
     }
     if (s_sun_tex) SDL_ReleaseGPUTexture(device(), s_sun_tex);
     s_sun_tex = NULL;
+    if (s_shadow_tex) SDL_ReleaseGPUTexture(device(), s_shadow_tex);
+    if (s_shadow_hist) SDL_ReleaseGPUTexture(device(), s_shadow_hist);
+    if (s_shadow_filt) SDL_ReleaseGPUTexture(device(), s_shadow_filt);
+    s_shadow_tex = s_shadow_hist = s_shadow_filt = NULL;
+    s_shadow_have = 0;
 }
 int s_layered;
 static SDL_GPUGraphicsPipeline *s_gamma_pipe;
@@ -548,6 +565,26 @@ static int reserve_upload(Uint32 bytes, Uint32 *offset, uint8_t **map)
     return 1;
 }
 
+SDL_GPUBuffer *g_quad_storage[2];
+unsigned g_quad_nstorage;
+
+SDL_GPUShader *make_shader_sb(const unsigned char *code, size_t size,
+                              SDL_GPUShaderStage stage, unsigned samplers,
+                              unsigned storage, unsigned uniforms)
+{
+    SDL_GPUShaderCreateInfo ci;
+    memset(&ci, 0, sizeof ci);
+    ci.code = code;
+    ci.code_size = size;
+    ci.entrypoint = "main";
+    ci.format = SDL_GPU_SHADERFORMAT_DXBC;
+    ci.stage = stage;
+    ci.num_samplers = samplers;
+    ci.num_storage_buffers = storage;
+    ci.num_uniform_buffers = uniforms;
+    return SDL_CreateGPUShader(device(), &ci);
+}
+
 SDL_GPUShader *make_shader(const unsigned char *code, size_t size,
                                   SDL_GPUShaderStage stage,
                                   unsigned samplers, unsigned uniforms)
@@ -727,6 +764,10 @@ int queue_rgba(SDL_GPUTexture *texture, unsigned level,
  * from avoiding a CPU-side RGBA allocation/copy, grouping is important for
  * the small levels: ungrouped, Venice manufactures about 204 transfer objects
  * per frame from only one real texture-memory download. */
+/* Whether the levels queue_texture_mips last exported have texels the
+ * game's alpha cuts away (alpha under half): a cut-out, such as a palm. */
+int g_tex_cut;
+
 int queue_texture_mips(SDL_GPUTexture *texture, int tmu,
                               uint32_t dirty_mips)
 {
@@ -740,6 +781,7 @@ int queue_texture_mips(SDL_GPUTexture *texture, int tmu,
     uint8_t *map;
     int lod;
 
+    g_tex_cut = 0;
     for (lod = 0; lod <= VGL_MAX_LOD; lod++) {
         if (!(dirty_mips & (1u << lod)) || u->lod_off[lod] < 0)
             continue;
@@ -761,6 +803,17 @@ int queue_texture_mips(SDL_GPUTexture *texture, int tmu,
                                  pitches[lod])) {
             SDL_UnmapGPUTransferBuffer(device(), s_upload_arena);
             return 0;
+        }
+        if (vgl_cfg.rt) {
+            const uint8_t *row = map + at + relative[lod];
+            unsigned x, y;
+
+            for (y = 0; y < (unsigned)u->lod_h[lod] && !g_tex_cut; y++, row += pitches[lod])
+                for (x = 0; x < (unsigned)u->lod_w[lod]; x++)
+                    if (row[x * 4 + 3] < 128) {
+                        g_tex_cut = 1;
+                        break;
+                    }
         }
     }
     SDL_UnmapGPUTransferBuffer(device(), s_upload_arena);
@@ -876,6 +929,23 @@ int vgl_gpu_preload(void)
                                 n, 1); \
     if (s_##name##_ps) s_##name##_pipe = layer_pipeline(s_##name##_ps, 0, 0, 1)
     FX(ao, 1); FX(depth_fx, 2);
+    /* [graphics] traced_shadows: the scene and depth, and the frame's
+     * world as two storage buffers. */
+    s_shadow_ps = make_shader_sb(DXBC(shadow_ps), SDL_GPU_SHADERSTAGE_FRAGMENT,
+                                 2, 2, 1);
+    if (s_shadow_ps)
+        s_shadow_pipe = layer_pipeline(s_shadow_ps, 0, 0, 1);
+    s_shadow_filter_ps = make_shader(DXBC(shadow_filter_ps),
+                                     SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+    if (s_shadow_filter_ps)
+        s_shadow_filter_pipe = layer_pipeline(s_shadow_filter_ps, 0, 0, 1);
+    s_shadow_apply_ps = make_shader(DXBC(shadow_apply_ps),
+                                    SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
+    if (s_shadow_apply_ps)
+        s_shadow_apply_pipe = layer_pipeline(s_shadow_apply_ps, 0, 0, 1);
+    if (!s_shadow_pipe)
+        vgl_log(0, "gpu: the traced shadows' pass could not be made (%s)",
+                SDL_GetError());
     FX(sky_mask, 2); FX(sun_find, 1); FX(shafts, 3); FX(speed_blur, 1);
 #undef FX
     if (!s_aa_pipe || !s_bloom_down_pipe || !s_bloom_blur_pipe ||
@@ -955,7 +1025,7 @@ static int create_targets(int scale)
      * the layer at 1x too. */
     s_layered = scale > 1 || vgl_cfg.antialias || vgl_cfg.bloom ||
                 vgl_cfg.grade || vgl_cfg.ao || vgl_cfg.shafts ||
-                vgl_cfg.speed_blur || vgl_cfg.props > 0;
+                vgl_cfg.speed_blur || vgl_cfg.props > 0 || vgl_cfg.rt;
     /* The props are drawn at the scene's end, so over a HUD in the scene
      * they would be drawn over it: they keep the 2D apart too. */
     props_configure(vgl_cfg.props);
@@ -1721,6 +1791,27 @@ void __stdcall vglCameraSource(const float *cam, const float *zscreen,
 
 /* Diagnostic, while the water is being placed: on two frames in each 60,
  * the camera and the water's corners as drawn (Glide x, y and w). */
+/* The camera the frame was drawn with, kept from its draws: after them the
+ * game's own may already be another -- an in-between picture's camera is
+ * the blend of two ticks', and the game's state is put back to the tick's
+ * when the picture is done -- and what is drawn after the scene (the
+ * props, the shadow pass) must see the world as the scene did. */
+static float s_cam_snap[24];
+static int s_cam_snap_ok;
+
+static void cam_snapshot(void)
+{
+    if (s_cam_src) {
+        memcpy(s_cam_snap, s_cam_src, sizeof s_cam_snap);
+        s_cam_snap_ok = 1;
+    }
+}
+
+static const float *cam_of_frame(void)
+{
+    return s_cam_snap_ok ? s_cam_snap : s_cam_src;
+}
+
 /* The projection's focal length in Glide pixels: the game's own where the
  * host has shown it, else a guess. */
 static float water_focal(void)
@@ -1982,6 +2073,76 @@ static void emit_frame(void)
     s_nemit_cell = 0;
 }
 
+/* The sun's direction in the world: from the game's own sun where its lens
+ * flare has shown it lately, and kept from then while it is out of sight,
+ * so a turning camera does not swing it; from above and to one side before
+ * it has been seen at all. Lifted to at least 14 degrees up. */
+static void sun_world(float L[3])
+{
+    static float kept[3] = { 0.38f, 0.82f, 0.43f };
+    const float *c = cam_of_frame();
+    float ln;
+    int i;
+
+    if (c && s_sun_seen && s_sun_frame + 4 >= s_frame_index) {
+        float f = water_focal();
+        float lx = (s_sun_u - 0.5f) * (float)s_rw / f;
+        float ly = (s_sun_v - 0.5f) * (float)s_rh / f;
+
+        for (i = 0; i < 3; i++)
+            L[i] = lx * c[12 + i] - ly * c[15 + i] + c[18 + i];
+        ln = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
+        /* Settled over many sightings: the flare's place wobbles a pixel
+         * or two, and the shadows would wobble with it. */
+        if (ln > 0.0f) {
+            static int have;
+            float a = have ? 0.03f : 1.0f, m;
+
+            have = 1;
+            for (i = 0; i < 3; i++)
+                kept[i] = kept[i] * (1.0f - a) + (L[i] / ln) * a;
+            m = sqrtf(kept[0] * kept[0] + kept[1] * kept[1] + kept[2] * kept[2]);
+            for (i = 0; i < 3; i++)
+                kept[i] /= m;
+        }
+    }
+    for (i = 0; i < 3; i++)
+        L[i] = kept[i];
+    if (L[1] < 0.25f) {
+        L[1] = 0.25f;
+        ln = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
+        for (i = 0; i < 3; i++)
+            L[i] /= ln;
+    }
+}
+
+/* [graphics] traced_shadows: a solid 3D triangle, back in the world, for
+ * the frame's hierarchy. */
+static void rt_tri(const float *const v[3])
+{
+    const float *c = s_cam_src;
+    float f = water_focal(), P[3][3];
+    float cx = (float)s_rx + (float)s_rw * 0.5f;
+    float cy = (float)s_ry + (float)s_rh * 0.5f;
+    int i, k;
+
+    for (i = 0; i < 3; i++) {
+        float w = v[i][8] > 0.0f ? 1.0f / v[i][8] : 0.0f;
+        float y = vgl.origin_lower_left ? (float)vgl.h - v[i][1] : v[i][1];
+        float cv[3];
+
+        if (w <= 0.0f || w * s_w_scale > 4500.0f)
+            return;
+        cv[0] = (v[i][0] - cx) * (w / f) * s_w_scale;
+        cv[1] = -(y - cy) * (w / f) * s_w_scale;
+        cv[2] = w * s_w_scale;
+        for (k = 0; k < 3; k++)
+            P[i][k] = c[21 + k] + cv[0] * c[12 + k] + cv[1] * c[15 + k] +
+                      cv[2] * c[18 + k];
+    }
+    rt_add(P);
+}
+
 static void fill_ps(ps_data_t *ps, int need_tex, int need_tmu1)
 {
     int i;
@@ -2023,7 +2184,8 @@ static void fill_ps(ps_data_t *ps, int need_tex, int need_tmu1)
     /* [graphics] material_lighting: the picture's centre and focal length
      * in target pixels, and the light: toward the game's sun where it has
      * shown one, else from above and behind the camera. */
-    if ((vgl_cfg.material || vgl_cfg.water || vgl_cfg.lights) && need_tex) {
+    if ((vgl_cfg.material || vgl_cfg.water || vgl_cfg.lights || vgl_cfg.rt) &&
+        need_tex) {
         float cx = (float)((s_rx * 2 + s_rw) * s_scale) * 0.5f;
         float cy = (float)((s_ry * 2 + s_rh) * s_scale) * 0.5f;
         float f = water_focal() * (float)s_scale, lx, ly, lz, n;
@@ -2068,7 +2230,9 @@ static void fill_ps(ps_data_t *ps, int need_tex, int need_tmu1)
         memcpy(&ps->u[20][0], &t, 4);
         ps->u[20][1] = (vgl_cfg.water ? 1u : 0u) |
                        (vgl_cfg.material ? 2u : 0u);
-        if ((vgl_cfg.water || vgl_cfg.lights) && need_tex && s_cam_src) {
+        if ((vgl_cfg.water || vgl_cfg.lights || vgl_cfg.rt) && need_tex &&
+            s_cam_src) {
+            cam_snapshot();
             int r;
 
             for (r = 0; r < 3; r++) {
@@ -2082,6 +2246,19 @@ static void fill_ps(ps_data_t *ps, int need_tex, int need_tmu1)
                            (unsigned)vgl_cfg.water_look[2] << 16 |
                            (unsigned)vgl_cfg.water_look[3] << 24;
             ps->u[20][1] |= 4u;
+            /* [graphics] traced_shadows: sunlight in place of the game's
+             * shading, from the sun in the world (pd[56]). */
+            if (vgl_cfg.rt) {
+                float L[3];
+
+                sun_world(L);
+                memcpy(&ps->u[56][0], L, 12);
+                ps->u[20][1] |= 16u;
+                /* Solid: it writes depth (Hydro blends even its solid
+                 * ground, so the blend cannot say). */
+                if (vgl.depth_mask && vgl.depth_mode != VGL_DEPTH_DISABLE)
+                    ps->u[20][1] |= 32u;
+            }
             /* [graphics] glowing_lights: the last frame's lights. */
             if (vgl_cfg.lights) {
                 int l;
@@ -2480,6 +2657,137 @@ static SDL_GPUGraphicsPipeline *prop_pipeline(int func)
 
 /* The frame's props into the scene, after its last draw and before the
  * buffers swap: one instanced draw per group and per 376 of them. */
+/* [graphics] traced_shadows: the props cast shadows through stand-ins
+ * traced with the frame's own triangles -- a palm's trunk as a leaning
+ * three-sided column and each of its nine fronds as two triangles of the
+ * shader's own arc and width (prop_palm), a bush and a boulder as an
+ * octahedron each. The shapes follow the shader's own random numbers. */
+static float prop_hash(float x, float y)
+{
+    float px = x * 123.34f, py = y * 456.21f, d;
+
+    px -= floorf(px); py -= floorf(py);
+    d = px * (px + 45.32f) + py * (py + 45.32f);
+    px += d; py += d;
+    d = px * py;
+    return d - floorf(d);
+}
+
+static float prop_rand_c(float seed, float k)
+{
+    return prop_hash(seed * 17.13f + k, k * 3.7f + 1.1f);
+}
+
+static void proxy_tri(const float a[3], const float b[3], const float c3[3])
+{
+    float P[3][3];
+    int k;
+
+    for (k = 0; k < 3; k++) {
+        P[0][k] = a[k]; P[1][k] = b[k]; P[2][k] = c3[k];
+    }
+    rt_add(P);
+}
+
+/* A point of the prop's own shape into the world: turned, sized, placed. */
+static void proxy_pt(const prop_inst_t *e, float x, float y, float z, float o[3])
+{
+    float cy = cosf(e->a[3]), sy = sinf(e->a[3]), s = e->b[0];
+
+    o[0] = e->a[0] + (x * cy - z * sy) * s;
+    o[1] = e->a[1] + y * s;
+    o[2] = e->a[2] + (x * sy + z * cy) * s;
+}
+
+static void proxy_octa(const prop_inst_t *e, float cx, float cy, float cz,
+                       float rx, float ry, float rz)
+{
+    float p[6][3];
+    static const int f[8][3] = { {0,2,4}, {2,1,4}, {1,3,4}, {3,0,4},
+                                 {2,0,5}, {1,2,5}, {3,1,5}, {0,3,5} };
+    int i;
+
+    proxy_pt(e, cx + rx, cy, cz, p[0]); proxy_pt(e, cx - rx, cy, cz, p[1]);
+    proxy_pt(e, cx, cy, cz + rz, p[2]); proxy_pt(e, cx, cy, cz - rz, p[3]);
+    proxy_pt(e, cx, cy + ry, cz, p[4]); proxy_pt(e, cx, cy - ry, cz, p[5]);
+    for (i = 0; i < 8; i++)
+        proxy_tri(p[f[i][0]], p[f[i][1]], p[f[i][2]]);
+}
+
+static void props_shadow_proxies(const prop_inst_t *inst, const int *counts,
+                                 const float *cam)
+{
+    int g, i, at = 0;
+
+    for (g = 0; g < PROP_DRAW_GROUPS; g++) {
+        for (i = 0; i < counts[g]; i++) {
+            const prop_inst_t *e = &inst[at + i];
+            float dx = e->a[0] - cam[21], dy = e->a[1] - cam[22];
+            float dz = e->a[2] - cam[23], d2 = dx * dx + dy * dy + dz * dz;
+            float seed = (e->a[3] * 0.159155f - floorf(e->a[3] * 0.159155f)) *
+                         61.0f + 1.0f;
+
+            if (g == PROP_PALMS || g == PROP_PALMS_FAR) {
+                float H = 22.0f, lean = 0.18f + 0.25f * prop_rand_c(seed, 1.0f);
+                float top[3], base[3][3], mid[3][3], tip[3][3];
+                int s, k;
+
+                if (d2 > 2500.0f * 2500.0f)
+                    continue;
+                /* The trunk: three sides, two lengths. */
+                for (s = 0; s < 3; s++) {
+                    float a = (float)s * 2.0944f, r0 = 0.7f, r1 = 0.5f, r2 = 0.4f;
+                    float t1 = 0.5f;
+
+                    proxy_pt(e, cosf(a) * r0, 0.0f, sinf(a) * r0, base[s]);
+                    proxy_pt(e, lean * H * t1 * t1 + cosf(a) * r1, H * t1,
+                             sinf(a) * r1, mid[s]);
+                    proxy_pt(e, lean * H + cosf(a) * r2, H, sinf(a) * r2, tip[s]);
+                }
+                for (s = 0; s < 3; s++) {
+                    int t = (s + 1) % 3;
+
+                    proxy_tri(base[s], base[t], mid[t]);
+                    proxy_tri(base[s], mid[t], mid[s]);
+                    proxy_tri(mid[s], mid[t], tip[t]);
+                    proxy_tri(mid[s], tip[t], tip[s]);
+                }
+                /* The fronds: from the crown, out, over and down. */
+                proxy_pt(e, lean * H, H, 0.0f, top);
+                for (k = 0; k < 9; k++) {
+                    float phi = ((float)k + 0.35f * prop_rand_c(seed, (float)k + 2.0f)) /
+                                9.0f * 6.2831853f;
+                    float L = 8.5f + 2.0f * prop_rand_c(seed, (float)k + 5.0f);
+                    float droop = 0.85f + 0.3f * prop_rand_c(seed, (float)k + 11.0f);
+                    float dxl = cosf(phi), dzl = sinf(phi), sm = 0.5f;
+                    float wid = 1.4f * powf(sinf(3.14159f * (sm * 0.9f + 0.05f)), 0.7f) *
+                                (1.0f - 0.35f * sm);
+                    float my = H + L * (0.38f * sm - 0.95f * droop * sm * sm);
+                    float ty = H + L * (0.38f - 0.95f * droop);
+                    float m0[3], m1[3], t0[3];
+
+                    proxy_pt(e, lean * H + dxl * L * sm - dzl * wid, my,
+                             dzl * L * sm + dxl * wid, m0);
+                    proxy_pt(e, lean * H + dxl * L * sm + dzl * wid, my,
+                             dzl * L * sm - dxl * wid, m1);
+                    proxy_pt(e, lean * H + dxl * L, ty, dzl * L, t0);
+                    proxy_tri(top, m0, m1);
+                    proxy_tri(m0, t0, m1);
+                }
+            } else if (g == PROP_BUSHES) {
+                if (d2 > 600.0f * 600.0f)
+                    continue;
+                proxy_octa(e, 0.0f, 1.5f, 0.0f, 2.0f, 1.6f, 2.0f);
+            } else if (g == PROP_BOULDERS) {
+                if (d2 > 600.0f * 600.0f)
+                    continue;
+                proxy_octa(e, 0.0f, 0.9f, 0.0f, 3.1f, 1.9f, 2.6f);
+            }
+        }
+        at += counts[g];
+    }
+}
+
 static void props_draw(void)
 {
     /* Vertices per prop, by draw group: palms, bushes, boulders, vines and
@@ -2491,8 +2799,8 @@ static void props_draw(void)
     static float vd[GPU_BATCH_TRIANGLES * 12][4];
     float surface[4] = { (float)s_iw, (float)s_ih, 0.0f, 0.0f };
     int counts[PROP_DRAW_GROUPS], n, g, at = 0, i, have_bark;
-    const float *c = s_cam_src;
-    float L[3], lx, ly, lz, ln, f;
+    const float *c = cam_of_frame();
+    float L[3];
     SDL_GPURenderPass *pass;
     SDL_GPUGraphicsPipeline *pipe;
     ps_data_t ps;
@@ -2504,6 +2812,8 @@ static void props_draw(void)
     s_prop_seen = 0;
     if (n <= 0)
         return;
+    if (vgl_cfg.rt)
+        props_shadow_proxies(inst, counts, c);
     /* Before the pass: the bark's first upload is a copy of its own. */
     have_bark = bark_ready();
     pipe = prop_pipeline(s_prop_depth_func);
@@ -2522,24 +2832,7 @@ static void props_draw(void)
             SDL_BindGPUFragmentSamplers(pass, 0, &tb, 1);
         s_pass_bind_valid = 0;
     }
-    /* The sun, as the water has it, into the world. */
-    if (s_sun_seen) {
-        f = water_focal();
-        lx = ((float)s_rx + s_sun_u * (float)s_rw) - ((float)s_rx + (float)s_rw * 0.5f);
-        ly = ((float)s_ry + s_sun_v * (float)s_rh) - ((float)s_ry + (float)s_rh * 0.5f);
-        lx /= f; ly /= f; lz = 1.0f;
-    } else {
-        lx = 0.3f; ly = -0.85f; lz = -0.45f;
-    }
-    for (i = 0; i < 3; i++)
-        L[i] = lx * c[12 + i] - ly * c[15 + i] + lz * c[18 + i];
-    ln = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
-    if (ln > 0.0f) { L[0] /= ln; L[1] /= ln; L[2] /= ln; }
-    if (L[1] < 0.25f) {                 /* a sun low or below: lift it */
-        L[1] = 0.25f;
-        ln = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
-        L[0] /= ln; L[1] /= ln; L[2] /= ln;
-    }
+    sun_world(L);
     ps = s_prop_psd;
     memcpy(&ps.u[20][0], L, 12);
     ps.u[20][3] = have_bark ? 1u : 0u;  /* the palm bark is bound */
@@ -2675,6 +2968,27 @@ void vgl_gpu_draw_triangle(const float *a, const float *b, const float *c)
         scene_draws(vgl.draw_buffer);
     }
     build_vertices(vd, v, ps, s_scale);
+    if (vgl_cfg.rt && !is2d && ((ps->u[19][0] >> 28) & 7u) == VGL_MAT_WATER) {
+        s_water_seen = 1;
+        s_water_zmask = vgl.depth_mask;
+        s_water_zmode = vgl.depth_mode;
+        s_water_bsrc = vgl.blend_rgb_src;
+        s_water_bdst = vgl.blend_rgb_dst;
+    }
+    if (vgl_cfg.rt && s_cam_src && !is2d && vgl.depth_mask &&
+        vgl.depth_mode != VGL_DEPTH_DISABLE) {
+        unsigned cls = (ps->u[19][0] >> 28) & 7u;
+
+        int unit = vgl.tmu[0].c_func == VGL_CF_SCALE_OTHER ? 1 : 0;
+        /* What is cut out by its texture's alpha (the game's palms and
+         * vines, fences) would cast the shadow of its whole quad: it casts
+         * none. Hydro's solid ground has alpha too, all opaque, so it is
+         * the texels that say. */
+        int cut = texture_cut(unit);
+
+        if (cls != VGL_MAT_WATER && cls != VGL_MAT_WATERFALL && !cut)
+            rt_tri(v);
+    }
     if (vgl_cfg.lights && s_cam_src && !is2d &&
         ((ps->u[19][0] >> 28) & 7u) == VGL_MAT_EMISSIVE)
         emit_tri(v, ps);
@@ -2901,6 +3215,81 @@ static void put_f(ps_data_t *ps, int row, int col, float f)
  * whichever of anti-aliasing, ambient occlusion, bloom, sun shafts and
  * grading are on, in that order. 0 when none is (or none can
  * run): the caller copies it as it is. */
+/* [graphics] traced_shadows: the frame's hierarchy built and copied to the
+ * GPU, before the passes that trace it. 0 when there is nothing to trace. */
+static SDL_GPUBuffer *s_rt_nodes, *s_rt_tris;
+static SDL_GPUTransferBuffer *s_rt_xfer;
+
+static int rt_upload(SDL_GPUCommandBuffer *cmd)
+{
+    static const Uint32 node_bytes = RT_MAX_TRIS * 2u * 32u;
+    static const Uint32 tri_bytes = RT_MAX_TRIS * 48u;
+    const float *nodes, *tris;
+    int nn, nt;
+    uint8_t *map;
+    SDL_GPUCopyPass *copy;
+    SDL_GPUTransferBufferLocation from;
+    SDL_GPUBufferRegion to;
+
+    {
+        const float *c = cam_of_frame();
+
+        if (c)
+            rt_join_kept(c, water_focal(),
+                         (float)s_rx + (float)s_rw * 0.5f,
+                         (float)s_ry + (float)s_rh * 0.5f,
+                         (float)s_rw * 0.5f, (float)s_rh * 0.5f, s_w_scale);
+    }
+    if (!rt_build(&nodes, &nn, &tris, &nt))
+        return 0;
+    if (!s_rt_nodes) {
+        SDL_GPUBufferCreateInfo bi;
+        SDL_GPUTransferBufferCreateInfo ti;
+
+        memset(&bi, 0, sizeof bi);
+        bi.usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ;
+        bi.size = node_bytes;
+        s_rt_nodes = SDL_CreateGPUBuffer(device(), &bi);
+        bi.size = tri_bytes;
+        s_rt_tris = SDL_CreateGPUBuffer(device(), &bi);
+        memset(&ti, 0, sizeof ti);
+        ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        ti.size = node_bytes + tri_bytes;
+        s_rt_xfer = SDL_CreateGPUTransferBuffer(device(), &ti);
+        if (!s_rt_nodes || !s_rt_tris || !s_rt_xfer) {
+            vgl_log(0, "gpu: traced shadows: no buffers (%s)", SDL_GetError());
+            return 0;
+        }
+    }
+    if (!s_rt_xfer || !s_rt_nodes || !s_rt_tris)
+        return 0;
+    map = (uint8_t *)SDL_MapGPUTransferBuffer(device(), s_rt_xfer, true);
+    if (!map)
+        return 0;
+    memcpy(map, nodes, (size_t)nn * 32u);
+    memcpy(map + node_bytes, tris, (size_t)nt * 48u);
+    SDL_UnmapGPUTransferBuffer(device(), s_rt_xfer);
+    end_pass();
+    copy = SDL_BeginGPUCopyPass(cmd);
+    if (!copy) {
+        gpu_failed(GF_COPYPASS);
+        return 0;
+    }
+    memset(&from, 0, sizeof from);
+    memset(&to, 0, sizeof to);
+    from.transfer_buffer = s_rt_xfer;
+    from.offset = 0;
+    to.buffer = s_rt_nodes;
+    to.size = (Uint32)nn * 32u;
+    SDL_UploadToGPUBuffer(copy, &from, &to, true);
+    from.offset = node_bytes;
+    to.buffer = s_rt_tris;
+    to.size = (Uint32)nt * 48u;
+    SDL_UploadToGPUBuffer(copy, &from, &to, true);
+    SDL_EndGPUCopyPass(copy);
+    return 1;
+}
+
 static int post_scene(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *pre,
                       int rw, int rh)
 {
@@ -2918,7 +3307,13 @@ static int post_scene(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *pre,
     int depthfx = ao;
     float speed = vgl_cfg.speed_blur && s_speed_blur_pipe ? speed_amount() : 0.0f;
     int blur = speed > 0.0f;
-    int passes = aa + depthfx + blur + final, n = 0, ok = 1;
+    int shadow = vgl_cfg.rt && s_shadow_pipe && s_shadow_apply_pipe &&
+                 s_shadow_filter_pipe &&
+                 s_cam_src && rt_upload(cmd);
+    /* The shadows are traced at the raster's own size, one ray a game
+     * pixel, and laid over the scene smoothly. */
+    unsigned sw = (unsigned)s_rw, sh = (unsigned)s_rh;
+    int passes = shadow + aa + depthfx + blur + final, n = 0, ok = 1;
     unsigned bw = (unsigned)(rw + 3) / 4u, bh = (unsigned)(rh + 3) / 4u;
     unsigned hw = (unsigned)(rw + 1) / 2u, hh = (unsigned)(rh + 1) / 2u;
     unsigned ox = (unsigned)(s_rx * s_scale), oy = (unsigned)(s_ry * s_scale);
@@ -2939,12 +3334,109 @@ static int post_scene(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *pre,
     }
     if (ok && shafts)
         ok = post_tex(&s_sun_tex, 1, 1) != NULL;
+    if (ok && shadow)
+        ok = post_tex(&s_shadow_tex, sw, sh) != NULL &&
+             post_tex(&s_shadow_hist, sw, sh) != NULL &&
+             post_tex(&s_shadow_filt, sw, sh) != NULL;
     if (!ok)
         return 0;
     blit(cmd, s_color[0], ox, oy, rw, rh, s_post[0], 0, 0, rw, rh,
          SDL_GPU_LOADOP_DONT_CARE, SDL_GPU_FILTER_NEAREST);
     cur = s_post[0];
 #define NEXT() (++n == passes ? pre : (cur == s_post[0] ? s_post[1] : s_post[0]))
+    if (shadow) {
+        SDL_GPUTexture *dst;
+        const float *c = cam_of_frame();
+        float L[3], f = water_focal() * (float)s_scale;
+        float cx = (float)s_rw * 0.5f * (float)s_scale;
+        float cy = (float)s_rh * 0.5f * (float)s_scale;
+        int r;
+
+        memset(&ps, 0, sizeof ps);
+        ps.u[0][0] = (unsigned)rw; ps.u[0][1] = (unsigned)rh;
+        ps.u[0][2] = ox; ps.u[0][3] = oy;
+        put_f(&ps, 1, 0, cx); put_f(&ps, 1, 1, cy);
+        put_f(&ps, 1, 2, f); put_f(&ps, 1, 3, s_w_scale);
+        for (r = 0; r < 3; r++) {
+            memcpy(&ps.u[2 + r][0], c + 12 + r * 3, 12);
+            memcpy(&ps.u[2 + r][3], c + 21 + r, 4);
+        }
+        sun_world(L);
+        memcpy(&ps.u[5][0], L, 12);
+        ps.u[6][0] = (unsigned)s_scale;
+        ps.u[6][1] = (unsigned)s_frame_index;
+        /* The last mask, if it is of this course and the camera has not
+         * jumped (a cut, a restart). */
+        {
+            float jx = c[21] - s_shadow_cam[21], jy = c[22] - s_shadow_cam[22];
+            float jz = c[23] - s_shadow_cam[23];
+
+            ps.u[6][2] = s_shadow_have &&
+                         jx * jx + jy * jy + jz * jz < 60.0f * 60.0f;
+        }
+        for (r = 0; r < 3; r++) {
+            memcpy(&ps.u[7 + r][0], s_shadow_cam + 12 + r * 3, 12);
+            memcpy(&ps.u[7 + r][3], s_shadow_cam + 21 + r, 4);
+        }
+        memcpy(s_shadow_cam, c, sizeof s_shadow_cam);
+        s_shadow_have = 1;
+        /* Ping-pong: last frame's mask is this frame's history. */
+        {
+            SDL_GPUTexture *t = s_shadow_tex;
+
+            s_shadow_tex = s_shadow_hist;
+            s_shadow_hist = t;
+        }
+        src[0] = s_shadow_hist;
+        src[1] = s_depth;
+        g_quad_storage[0] = s_rt_nodes;
+        g_quad_storage[1] = s_rt_tris;
+        g_quad_nstorage = 2;
+        layer_quadn(s_shadow_tex, SDL_GPU_LOADOP_DONT_CARE, NULL, s_shadow_pipe,
+                    src, 2, &ps, NULL);
+        g_quad_nstorage = 0;
+        memset(&ps, 0, sizeof ps);
+        ps.u[0][0] = sw; ps.u[0][1] = sh;
+        layer_quadn(s_shadow_filt, SDL_GPU_LOADOP_DONT_CARE, NULL,
+                    s_shadow_filter_pipe, &s_shadow_tex, 1, &ps, NULL);
+        memset(&ps, 0, sizeof ps);
+        ps.u[0][0] = (unsigned)rw; ps.u[0][1] = (unsigned)rh;
+        ps.u[0][2] = sw; ps.u[0][3] = sh;
+        ps.u[1][0] = (unsigned)s_scale;
+        src[0] = cur;
+        src[1] = s_shadow_filt;
+        dst = NEXT();
+        layer_quadn(dst, SDL_GPU_LOADOP_DONT_CARE, NULL, s_shadow_apply_pipe,
+                    src, 2, &ps, NULL);
+        cur = dst;
+        if (s_frame_index % 600 == 300 && !s_mask_pending) {
+            SDL_GPUTransferBufferCreateInfo ti;
+            SDL_GPUTextureRegion from;
+            SDL_GPUTextureTransferInfo to;
+            SDL_GPUCopyPass *copy;
+
+            if (!s_mask_dl || s_mask_w != sw || s_mask_h != sh) {
+                if (s_mask_dl)
+                    SDL_ReleaseGPUTransferBuffer(device(), s_mask_dl);
+                memset(&ti, 0, sizeof ti);
+                ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+                ti.size = sw * sh * 4u;
+                s_mask_dl = SDL_CreateGPUTransferBuffer(device(), &ti);
+                s_mask_w = sw; s_mask_h = sh;
+            }
+            if (s_mask_dl && (copy = SDL_BeginGPUCopyPass(cmd)) != NULL) {
+                memset(&from, 0, sizeof from);
+                from.texture = s_shadow_tex;
+                from.w = sw; from.h = sh; from.d = 1;
+                memset(&to, 0, sizeof to);
+                to.transfer_buffer = s_mask_dl;
+                to.pixels_per_row = sw; to.rows_per_layer = sh;
+                SDL_DownloadFromGPUTexture(copy, &from, &to);
+                SDL_EndGPUCopyPass(copy);
+                s_mask_pending = s_frame_index;
+            }
+        }
+    }
     if (aa) {
         SDL_GPUTexture *dst = NEXT();
         memset(&ps, 0, sizeof ps);
@@ -3050,7 +3542,7 @@ static void prepare_display(SDL_GPUCommandBuffer *cmd)
     int vx0 = s_vx0, vy0 = s_vy0, vx1 = s_vx1, vy1 = s_vy1;
     int rw = s_rw * s_scale, rh = s_rh * s_scale;
     /* The water's clock moves on with each frame; see water_clock(). */
-    if (vgl_cfg.water || vgl_cfg.lights)
+    if (vgl_cfg.water || vgl_cfg.lights || vgl_cfg.rt)
         s_draw_state.valid = 0;
     if (vx0 >= vx1 || vy0 >= vy1) {
         vx0 = vy0 = 0; vx1 = s_rw; vy1 = s_rh;
@@ -3324,6 +3816,69 @@ void vgl_gpu_swap(int interval)
     dump_display();
     if (s_present) present_frame();
     else submit();
+    if (s_mask_pending && s_frame_index >= s_mask_pending + 12 && s_mask_dl) {
+        const uint8_t *m = (const uint8_t *)SDL_MapGPUTransferBuffer(device(),
+                                                                    s_mask_dl,
+                                                                    false);
+        if (m) {
+            unsigned n = s_mask_w * s_mask_h, k, dark = 0, half = 0, mn = 255;
+
+            for (k = 0; k < n; k++) {
+                unsigned r = m[k * 4];
+
+                if (r < 250) dark++;
+                if (r < 128) half++;
+                if (r < mn) mn = r;
+            }
+            SDL_UnmapGPUTransferBuffer(device(), s_mask_dl);
+            vgl_log(0, "rt: the GPU's shadow mask: %u of %u pixels shadowed "
+                    "(%u more than half), darkest %u/255; water drawn %s "
+                    "(depth writes %d, depth mode %d, blend %d/%d)", dark, n,
+                    half, mn, s_water_seen ? "yes" : "no", s_water_zmask,
+                    s_water_zmode, s_water_bsrc, s_water_bdst);
+        }
+        s_mask_pending = 0;
+    }
+    if (vgl_cfg.rt && s_frame_index % 600 == 0) {
+        const float *nn, *tt;
+        int an = 0, at = 0;
+
+        float L[3];
+        int tested = 0, blocked = 0;
+
+        rt_build(&nn, &an, &tt, &at);
+        sun_world(L);
+        rt_selftest(L, &tested, &blocked);
+        vgl_log(0, "rt: sun %.2f %.2f %.2f (seen %d, frame %llu now %llu); of "
+                "%d ground points %d are in shadow on the CPU; camera %.1f "
+                "%.1f %.1f", L[0], L[1], L[2], s_sun_seen,
+                (unsigned long long)s_sun_frame,
+                (unsigned long long)s_frame_index, tested, blocked,
+                s_cam_src ? s_cam_src[21] : 0.0f,
+                s_cam_src ? s_cam_src[22] : 0.0f,
+                s_cam_src ? s_cam_src[23] : 0.0f);
+        vgl_log(0, "rt: %d triangles, %d nodes this frame; shadow pass %s; "
+                "colour combine func %d factor %d local %d other %d, blend "
+                "%d/%d, itrgb %d", at, an, s_shadow_pipe ? "ready" : "MISSING",
+                vgl.cc.func, vgl.cc.factor, vgl.cc.local, vgl.cc.other,
+                vgl.blend_rgb_src, vgl.blend_rgb_dst, vgl.itrgb_lighting);
+    }
+    {
+        const float *c = cam_of_frame();
+        static int bare;
+
+        /* A frame without a solid triangle is a menu: what was kept
+         * belongs to the course before. */
+        if (c && vgl_cfg.rt)
+            rt_keep(c + 21);
+        if (vgl_cfg.rt && rt_count() == 0) {
+            if (++bare > 60)
+                rt_forget();
+        } else {
+            bare = 0;
+        }
+    }
+    rt_reset();
     pace(interval);
     s_fps_frames++;
     if (s_frame_index % 300 == 0) {

@@ -29,6 +29,7 @@ typedef struct {
     int cls;                            /* its material class (VGL_MAT_*)   */
     uint64_t cls_key;                   /* the key it was looked up by      */
     int cls_told;                       /* F10 has logged it                */
+    int cut;                            /* alpha cuts texels away           */
 } tex_cache_t;
 
 typedef struct {
@@ -249,6 +250,12 @@ static int class_for(const vgl_tmu_t *u, uint64_t *key_out)
  * before. */
 static int s_unit_cls[2];
 static uint64_t s_unit_key[2];
+static int s_unit_cut[2];
+
+int texture_cut(int tmu)
+{
+    return s_unit_cut[tmu & 1];
+}
 
 int texture_class(int tmu)
 {
@@ -333,6 +340,7 @@ SDL_GPUTexture *texture_for(int tmu)
 
     s_unit_cls[tmu & 1] = t != s_white && e && e->texture == t ? e->cls : 0;
     s_unit_key[tmu & 1] = s_unit_cls[tmu & 1] ? e->cls_key : 0;
+    s_unit_cut[tmu & 1] = t != s_white && e && e->texture == t ? e->cut : 0;
     return t;
 }
 
@@ -463,8 +471,13 @@ static SDL_GPUTexture *texture_load(int tmu)
     }
     /* An HD texture's picture is the player's, whatever the game writes
      * around it; the game's own levels are uploaded only without one. */
-    if (!hd && !queue_texture_mips(slot->texture, tmu, dirty_mips))
-        goto fail;
+    {
+        int was_cut = new_identity ? 0 : slot->cut;
+
+        if (!hd && !queue_texture_mips(slot->texture, tmu, dirty_mips))
+            goto fail;
+        slot->cut = hd ? 0 : (was_cut || g_tex_cut);
+    }
     slot->hd = hd;
     slot->hd_shift = hd ? hd_shift : 0;
     slot->cls = cls;

@@ -575,6 +575,8 @@ static void vcglide_configure(void)
         SetEnvironmentVariableA("VCGLIDE_PROPS", wv);
         SetEnvironmentVariableA("VCGLIDE_LIGHTS",
                                 g_cfg.glowing_lights ? "1" : "0");
+        SetEnvironmentVariableA("VCGLIDE_RT",
+                                g_cfg.traced_shadows ? "1" : "0");
     }
     SetEnvironmentVariableA("VCGLIDE_SHAFTS",
                             !strcmp(g_cfg.sun_shafts, "subtle") ? "1" :

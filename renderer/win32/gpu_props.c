@@ -56,7 +56,7 @@ static const struct {
     float thin;                         /* thinning past this, 0 never      */
     float size_min, size_span, size_pow;    /* size: min + span * u^pow     */
 } k_kind[PROP_GROUPS] = {
-    { VGL_MAT_GRASS, 0.85f, 1.01f,  54.0f, 0.70f, 7.5f, 7500.0f,    0.0f, 0.75f, 0.55f, 1.0f }, /* palms */
+    { VGL_MAT_GRASS, 0.85f, 1.01f,  54.0f, 0.70f, 6.9f, 7500.0f,    0.0f, 0.90f, 0.20f, 1.0f }, /* palms: 8% smaller, +/-10% */
     { VGL_MAT_GRASS, 0.75f, 1.01f,  11.0f, 0.60f,  1.0f, 7500.0f, 1400.0f, 0.75f, 0.55f, 1.0f }, /* bushes */
     { VGL_MAT_SAND,  0.70f, 1.01f,  16.0f, 0.22f,  1.0f, 7500.0f, 1400.0f, 0.35f, 2.6f, 2.2f }, /* boulders: many small, a few big */
     { VGL_MAT_ROCK, -0.55f, 0.55f,  22.0f, 0.45f, 7.5f, 7500.0f,    0.0f, 0.75f, 0.55f, 1.0f }, /* vines */

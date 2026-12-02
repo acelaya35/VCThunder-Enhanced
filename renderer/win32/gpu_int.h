@@ -28,8 +28,8 @@
 #define GPU_HITCH_LOG_MS     25.0
 
 typedef union {
-    uint32_t u[56][4];
-    float f[56][4];
+    uint32_t u[58][4];
+    float f[58][4];
 } ps_data_t;
 
 /* A 2D batch (`is2d`) carries a second copy of its triangles at native
@@ -114,6 +114,10 @@ int  texture_class(int tmu);
 /* The key it was looked up by (vgl_hd_key of its sharpest level), 0 when
  * it has no class. */
 uint64_t texture_class_key(int tmu);
+/* Its alpha cuts texels away (a palm, a fence): [graphics] traced_shadows
+ * keeps it from casting. */
+int  texture_cut(int tmu);
+extern int g_tex_cut;
 void texture_class_tell(int tmu, float x, float y, float oow);
 int  queue_rgba(SDL_GPUTexture *texture, unsigned level, unsigned w,
                 unsigned h, const void *pixels);
@@ -162,6 +166,29 @@ void layer_quadn_s(SDL_GPUTexture *dst, SDL_GPULoadOp load,
                    SDL_GPUTexture *depth, SDL_GPUGraphicsPipeline *pipe,
                    SDL_GPUTexture *const *src, unsigned nsrc,
                    const ps_data_t *ps, const float *r, SDL_GPUSampler *smp);
+
+/* ---- the traced shadows' world: gpu_rt.c --------------------------------- */
+
+#define RT_MAX_TRIS 65536
+
+void rt_reset(void);
+void rt_add(const float P[3][3]);
+void rt_keep(const float cam[3]);
+void rt_forget(void);
+int  rt_count(void);
+void rt_join_kept(const float *view, float f, float cx, float cy, float hw,
+                  float hh, float wscale);
+/* The hierarchy over the frame's triangles: 0 when there are none. */
+int  rt_build(const float **nodes, int *nnodes, const float **tris, int *ntris);
+void rt_selftest(const float L[3], int *tested, int *blocked);
+
+/* Storage buffers a post pass reads too (layer_quadn_s binds them, after
+ * its textures); empty but for that pass. */
+extern SDL_GPUBuffer *g_quad_storage[2];
+extern unsigned g_quad_nstorage;
+SDL_GPUShader *make_shader_sb(const unsigned char *code, size_t size,
+                              SDL_GPUShaderStage stage, unsigned samplers,
+                              unsigned storage, unsigned uniforms);
 
 /* ---- the props: gpu_props.c ---------------------------------------------- */
 

@@ -252,6 +252,9 @@ void layer_quadn_s(SDL_GPUTexture *dst, SDL_GPULoadOp load,
     }
     if (nsrc)
         SDL_BindGPUFragmentSamplers(pass, 0, bind, nsrc < 3 ? nsrc : 3);
+    if (g_quad_nstorage)
+        SDL_BindGPUFragmentStorageBuffers(pass, 0, g_quad_storage,
+                                          g_quad_nstorage);
     memset(vd, 0, sizeof vd);
     vd[0][0] = r ? r[0] : 0.0f; vd[0][1] = r ? r[1] : 0.0f;
     vd[0][2] = r ? r[2] : 1.0f; vd[0][3] = r ? r[3] : 1.0f;

@@ -179,6 +179,17 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   `water_blue` (50..150%, 100 by default) tint its colour, and `water_clarity` (25..250%, 100
   by default; "Water transparency") sets how much of the riverbed shows: higher sees deeper and
   reflects less.
+- `traced_shadows` (`true` or `false`, off by default; the launcher's **Path Tracing**)
+  replaces Hydro's painted-on shading with traced light. On solid 3D surfaces the game's
+  per-corner shading is dropped for sky light plus the sun by each surface's facing; then, after
+  the scene, rays are traced through the frame's world (each solid triangle the game drew, rebuilt
+  from its camera, plus the props as simple stand-ins and the ground just off the screen from the
+  last two seconds, in a bounding volume hierarchy built each frame and traced on the GPU): one to
+  a random point of the sun's disc, for soft shadows, and one to the sky, so tunnels, arches and
+  corners lose the sky they cannot see. Traced at the game's own resolution, half the pixels a
+  frame, settled over frames where the world agrees and smoothed within each surface. Only what
+  the game draws (and has lately drawn) can cast a shadow. Cut-out textures (the game's own palms)
+  cast none. Demanding at high render scales. GPU only.
 - `glowing_lights` (`true` or `false`, off by default; the launcher's **Glowing lights**) makes
   Hydro's lights give off light: the boats' boost flames, the red and blue boost pickups, the
   ramps, the orange, blue and red turn signs, the checkpoint buoys, and lava (geysers, falls and
@@ -619,6 +630,7 @@ trims (§4.3.1).
 | `sun_shafts` | `off` | `off` \| `subtle` \| `strong`; rays from the sun and bright sky, GPU only (§3.2) |
 | `material_lighting` | `false` | `true` \| `false`; bumps and highlights from each texture, lit by the sun, GPU only (§3.2) |
 | `water_effects` | `false` | `true` \| `false`; clear water over a riverbed, and moving waterfalls, Hydro only, GPU only (§3.2) |
+| `traced_shadows` | `false` | `true` \| `false`; sunlight for the painted-on shading, and ray-traced sun shadows, Hydro only, GPU only (§3.2) |
 | `glowing_lights` | `false` | `true` \| `false`; boost flames, pickups, ramps, signs, buoys and lava light what is near, Hydro only, GPU only (§3.2) |
 | `prop_density` | `0` | 0..200, %; palm trees, bushes, boulders and vines on Hydro's ground, GPU only (§3.2) |
 | `water_red` | `100` | 50..150, %; Enhanced Water's red (§3.2) |
