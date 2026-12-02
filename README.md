@@ -1,6 +1,6 @@
 # VCThunder Enhanced
 
-*A fork of [mourix/VCThunder](https://github.com/mourix/VCThunder) that adds modern graphics to Hydro Thunder's GPU renderer: path-traced lighting, clear water, 3D jungle props, glowing lights, and an in-game menu to tune them. Everything below the [Enhancements](#enhancements) section is the upstream project's, and still applies.*
+*A fork of Mourix's excellent [mourix/VCThunder](https://github.com/mourix/VCThunder) that adds modern graphics to Hydro Thunder's GPU renderer: path-traced lighting, clear water, 3D jungle props, glowing lights, and an in-game menu to tune them. Everything below the [Enhancements](#enhancements) section is the upstream project's, and still applies.*
 
 
 **VCThunder** is a Midway Quicksilver II Windows host for **Hydro Thunder** (1999) and **Offroad Thunder** (2000), and Midway Graphite host for **Arctic Thunder** (2001) and **Ultimate Arctic Thunder** (2004).
