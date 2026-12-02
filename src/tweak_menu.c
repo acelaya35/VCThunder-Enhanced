@@ -26,7 +26,8 @@ enum {
     OPT_BLOOM, OPT_GRADE, OPT_CRT, OPT_AO, OPT_SHAFTS, OPT_SPEED_BLUR,
     OPT_MATERIAL, OPT_WATER, OPT_WATER_RED, OPT_WATER_GREEN, OPT_WATER_BLUE,
     OPT_WATER_CLARITY, OPT_PROPS, OPT_PROP_SIZE0,
-    OPT_LIGHTS = OPT_PROP_SIZE0 + 8, OPT_RT, OPT_ANISOTROPY, OPT_FOG, OPT_AA
+    OPT_LIGHTS = OPT_PROP_SIZE0 + 8, OPT_RT, OPT_ANISOTROPY, OPT_FOG, OPT_AA,
+    OPT_LIGHT_STRENGTH, OPT_RT_AMBIENT
 };
 
 enum { T_HEAD, T_BOOL, T_ENUM, T_NUM, T_POW2, T_SAVE, T_REVERT };
@@ -53,8 +54,12 @@ static item_t s_items[] = {
     { T_HEAD, "Lighting", NULL, 0, 0, 0, 0, NULL, F_NONE, NULL, 0, 0, 0, 0 },
     { T_BOOL, "Path Tracing", "traced_shadows", OPT_RT, 0, 1, 1, NULL,
       FIELD_I(traced_shadows), 0, 0, 0 },
+    { T_NUM, "Ambient light", "rt_ambient", OPT_RT_AMBIENT, 0, 300, 10, NULL,
+      FIELD_U(rt_ambient), 0, 0, 0 },
     { T_BOOL, "Glowing lights", "glowing_lights", OPT_LIGHTS, 0, 1, 1, NULL,
       FIELD_I(glowing_lights), 0, 0, 0 },
+    { T_NUM, "Light strength", "light_strength", OPT_LIGHT_STRENGTH, 0, 300,
+      10, NULL, FIELD_U(light_strength), 0, 0, 0 },
     { T_BOOL, "Material lighting", "material_lighting", OPT_MATERIAL, 0, 1, 1,
       NULL, FIELD_I(material_lighting), 0, 0, 0 },
     { T_BOOL, "Ambient occlusion", "ambient_occlusion", OPT_AO, 0, 1, 1, NULL,

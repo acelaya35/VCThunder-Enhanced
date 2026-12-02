@@ -586,6 +586,10 @@ static void vcglide_configure(void)
         SetEnvironmentVariableA("VCGLIDE_PROP_SIZES", wv);
         SetEnvironmentVariableA("VCGLIDE_LIGHTS",
                                 g_cfg.glowing_lights ? "1" : "0");
+        snprintf(wv, sizeof wv, "%u", g_cfg.rt_ambient);
+        SetEnvironmentVariableA("VCGLIDE_RT_AMBIENT", wv);
+        snprintf(wv, sizeof wv, "%u", g_cfg.light_strength);
+        SetEnvironmentVariableA("VCGLIDE_LIGHT_STRENGTH", wv);
         SetEnvironmentVariableA("VCGLIDE_RT",
                                 g_cfg.traced_shadows ? "1" : "0");
     }

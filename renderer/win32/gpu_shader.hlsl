@@ -1894,17 +1894,23 @@ PropOut prop_vs(uint id : SV_VertexID, uint inst : SV_InstanceID)
     /* The wind: a steady lean with gusts, from one quarter, more where the
      * prop bends (flex), and a flutter of its own for leaves. */
     float t = vd[4].x, phase = dot(ia.xz, float2(0.013, 0.017)) + seed;
-    float gust = 0.55 + 0.45 * sin(t * 0.9 + phase) + 0.25 * sin(t * 2.3 + phase * 1.7);
-    float amp = group == 0 ? 0.32 : group == 1 ? 0.15 : group == 3 ? 0.35 :
-                group == 4 ? 0.22 : 0.0;
+    /* A lean, a sway about it (a second or two each way) and gusts
+     * rolling across the course, each prop a little out of step. */
+    float gust = 0.45 + 0.35 * sin(t * 1.4 + phase) +
+                 0.30 * sin(t * 3.1 + phase * 1.7) +
+                 0.15 * sin(t * 5.3 + phase * 2.3);
+    float amp = group == 0 ? 0.48 : group == 1 ? 0.26 : group == 3 ? 0.50 :
+                group == 4 ? 0.36 : 0.0;
     float3 wind_d = normalize(float3(1.0, 0.0, 0.35));
+    float3 side_d = float3(-wind_d.z, 0.0, wind_d.x);
     float fl = min(v.flex, 1.6);
     float bend = fl * fl * amp * gust * vd[4].y;
-    wp += wind_d * bend * ib.x;
+    float side = fl * fl * amp * 0.35 * sin(t * 1.9 + phase * 1.3) * vd[4].y;
+    wp += (wind_d * bend + side_d * side) * ib.x;
     /* The leaves' own flutter: smooth along each one, so a leaf bends rather
      * than tears; only where it is free (flex past 1). */
     float free_ = saturate(v.flex - 1.0);
-    wp.y += sin(t * 4.1 + phase * 3.0 + v.p.y * 0.35) * 0.10 * free_ * amp * vd[4].y * ib.x;
+    wp.y += sin(t * 5.2 + phase * 3.0 + v.p.y * 0.35) * 0.22 * free_ * amp * vd[4].y * ib.x;
     wp += ia.xyz;
     /* Into the picture as the game projects: the camera's space, then
      * Glide's x, y and w. */
@@ -2401,5 +2407,10 @@ float4 shadow_apply_ps(CopyOut i) : SV_Target0
     float4 c = tex1.Load(int3(clamp(q0 + int2(0, 1), int2(0, 0), mh), 0));
     float4 d = tex1.Load(int3(clamp(q0 + int2(1, 1), int2(0, 0), mh), 0));
     float4 l = lerp(lerp(a, b, fq.x), lerp(c, d, fq.x), fq.y);
-    return float4(m.rgb * (l.r + l.gba), m.a);
+    /* [graphics] rt_ambient (pd[1].y, asfloat): a floor of light where
+     * neither the sun, the sky nor the bounce reaches, as in a cave; it
+     * fades out as the traced light comes up. */
+    float3 L = l.r + l.gba;
+    L += asfloat(pd[1].y) * saturate(1.0 - L);
+    return float4(m.rgb * L, m.a);
 }

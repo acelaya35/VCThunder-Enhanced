@@ -168,6 +168,21 @@ SETTING("graphics", "glowing_lights",
              "Boost flames and pickups, ramps, turn signs, checkpoint buoys and "
              "lava glow and light up what is around them. Hydro Thunder only; "
              "graphics card only."))
+SETTING("graphics", "rt_ambient",
+        STORE(VCT_STORE_UINT, rt_ambient, "100", NULL, 0, 300),
+        SHOW(GROUP_GFX_PICTURE, "Path Tracing ambient light", ST_UINT,
+             SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
+             WARNING_NONE,
+             "Path Tracing's light where neither the sun nor the sky reaches, "
+             "as in caves and tunnels. Higher is brighter; 0% is the traced "
+             "light alone."))
+SETTING("graphics", "light_strength",
+        STORE(VCT_STORE_UINT, light_strength, "100", NULL, 0, 300),
+        SHOW(GROUP_GFX_PICTURE, "Light strength", ST_UINT,
+             SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
+             WARNING_NONE,
+             "How much light Glowing lights' flames, pickups, signs, buoys "
+             "and lava give off onto what is around them."))
 SETTING("graphics", "prop_density",
         STORE(VCT_STORE_UINT, prop_density, "0", NULL, 0, 200),
         SHOW(GROUP_GFX_PICTURE, "Prop density", ST_UINT,

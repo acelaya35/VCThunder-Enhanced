@@ -369,7 +369,13 @@ void vgl_init(void)
     vgl_cfg.water          = cfg_num("VCGLIDE_WATER", 0) != 0;
     vgl_cfg.props          = (int)cfg_num("VCGLIDE_PROPS", 0);
     vgl_cfg.lights         = cfg_num("VCGLIDE_LIGHTS", 0) != 0;
+    vgl_cfg.light_strength = (int)cfg_num("VCGLIDE_LIGHT_STRENGTH", 100);
+    if (vgl_cfg.light_strength < 0) vgl_cfg.light_strength = 0;
+    if (vgl_cfg.light_strength > 300) vgl_cfg.light_strength = 300;
     vgl_cfg.rt             = cfg_num("VCGLIDE_RT", 0) != 0;
+    vgl_cfg.rt_ambient     = (int)cfg_num("VCGLIDE_RT_AMBIENT", 100);
+    if (vgl_cfg.rt_ambient < 0) vgl_cfg.rt_ambient = 0;
+    if (vgl_cfg.rt_ambient > 300) vgl_cfg.rt_ambient = 300;
     if (vgl_cfg.props > 200) vgl_cfg.props = 200;
     {
         /* [graphics] prop_*_scale and _variation, in percent. */

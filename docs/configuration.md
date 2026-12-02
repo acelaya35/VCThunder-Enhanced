@@ -191,13 +191,17 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   frame, settled over frames where the world agrees and smoothed within each surface. Only what
   the game draws (and has lately drawn) can cast a shadow. Cut-out textures (the game's own palms)
   cast none. Demanding at high render scales. GPU only.
+  `rt_ambient` (0..300%, 100 by default; **Path Tracing ambient light** under Advanced, and
+  **Ambient light** in the F11 menu) is a floor of light where neither the sun, the sky nor the
+  bounce reaches, as in caves and tunnels; it fades out where the traced light is bright.
 - `glowing_lights` (`true` or `false`, off by default; the launcher's **Glowing lights**) makes
   Hydro's lights give off light: the boats' boost flames, the red and blue boost pickups, the
   ramps, the orange, blue and red turn signs, the checkpoint buoys, and lava (geysers, falls and
   the cracks in the cave walls). Their bright parts glow (and bloom, where `bloom` is on), and
   each frame they are gathered by place into up to 16 lights, each the colour of its own texture
   where it is drawn, that light the surfaces near them. Placed in the world from the game's
-  camera. GPU only.
+  camera. `light_strength` (0..300%, 100 by default; **Light strength** under Advanced and in
+  the F11 menu) sets how much light they give off. GPU only.
 - `prop_density` (0..200%, 0 by default, which is none; the launcher's **Prop density** slider)
   stands 3D props on Hydro's ground: palm trees, bushes and ground cover (ferns, broad-leaved
   plants and grass tufts) on the grass, boulders on the sand and
@@ -262,8 +266,8 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   without it; so is art that frames nothing, a transparent area that reaches both sides of the
   image or three of its edges.
 
-**F11** during play opens the enhancements menu over the picture's top left: path tracing,
-glowing lights, material lighting, ambient occlusion, sun shafts, anti-aliasing, bloom, colour
+**F11** during play opens the enhancements menu over the picture's top left: path tracing and
+its ambient light, glowing lights and their strength, material lighting, ambient occlusion, sun shafts, anti-aliasing, bloom, colour
 grading, the CRT effect, anisotropy, fog distance, Enhanced Water and its colour and opacity, and
 the props' density and sizes. **Up** and **Down** choose a row, **Left** and **Right** change it
 (held, they repeat), and each change shows at once. **Save to vcthunder.ini** (Enter) writes the
@@ -657,6 +661,8 @@ trims (§4.3.1).
 | `water_effects` | `false` | `true` \| `false`; clear water over a riverbed, and moving waterfalls, Hydro only, GPU only (§3.2) |
 | `traced_shadows` | `false` | `true` \| `false`; sunlight for the painted-on shading, and ray-traced sun shadows, Hydro only, GPU only (§3.2) |
 | `glowing_lights` | `false` | `true` \| `false`; boost flames, pickups, ramps, signs, buoys and lava light what is near, Hydro only, GPU only (§3.2) |
+| `rt_ambient` | `100` | 0..300, %; Path Tracing's light where neither sun nor sky reaches, as in caves (§3.2) |
+| `light_strength` | `100` | 0..300, %; how much light Glowing lights give off onto what is near them (§3.2) |
 | `prop_density` | `0` | 0..200, %; palm trees, bushes, boulders and vines on Hydro's ground, GPU only (§3.2) |
 | `prop_tree_scale` | `100` | 25..300, %; the palm trees' average size (§3.2) |
 | `prop_tree_variation` | `13` | 0..90, %; how far each of the palm trees strays from that size, either way (§3.2) |

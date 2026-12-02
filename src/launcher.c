@@ -2630,6 +2630,8 @@ static int setting_inert(unsigned index)
         !strncmp(d->key, "water_", 6) ||
         !strncmp(d->key, "prop_", 5) ||
         !strcmp(d->key, "glowing_lights") ||
+        !strcmp(d->key, "light_strength") ||
+        !strcmp(d->key, "rt_ambient") ||
         !strcmp(d->key, "traced_shadows"))
         return !_stricmp(renderer, "cpu");
     if (!strcmp(d->key, "texmag") || !strcmp(d->key, "upscale_2d"))

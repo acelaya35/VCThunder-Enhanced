@@ -996,7 +996,9 @@ typedef struct {
     unsigned prop_boulder_scale, prop_boulder_variation; /* boulders: size, +/- %  */
     unsigned prop_vine_scale, prop_vine_variation; /* hanging vines: size, +/- %  */
     int  glowing_lights;    /* lights, lava and flames light the scene  */
+    unsigned light_strength; /* how much light they give, %            */
     int  traced_shadows;    /* sunlight and ray-traced sun shadows      */
+    unsigned rt_ambient;    /* its light where none is traced, %        */
     char frame_rate[4];   /* 30 | 60 | 120 | 240: 1, 3 or 7 in-betweens a tick */
     char vsync[8];        /* auto | off: tear-free presentation, or immediate */
     /* Which entry of the GAME'S OWN video-mode table _init3dfx_Init selects.

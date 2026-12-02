@@ -2088,7 +2088,10 @@ static void emit_frame(void)
         if (inten > 3.0f) inten = 3.0f;
         for (k = 0; k < 3; k++) {
             s_light[s_nlight][k] = p[k];
-            s_light[s_nlight][4 + k] = col[k] / mx * inten;
+            /* [graphics] light_strength: 100% is twice the light it
+             * began with. */
+            s_light[s_nlight][4 + k] = col[k] / mx * inten * 2.0f *
+                                       (float)vgl_cfg.light_strength / 100.0f;
         }
         s_light[s_nlight][3] = 90.0f + 70.0f * inten;
         s_light[s_nlight][7] = 0.0f;
@@ -2512,7 +2515,8 @@ enum {
     OPT_BLOOM, OPT_GRADE, OPT_CRT, OPT_AO, OPT_SHAFTS, OPT_SPEED_BLUR,
     OPT_MATERIAL, OPT_WATER, OPT_WATER_RED, OPT_WATER_GREEN, OPT_WATER_BLUE,
     OPT_WATER_CLARITY, OPT_PROPS, OPT_PROP_SIZE0, OPT_PROP_SIZE7 = OPT_PROP_SIZE0 + 7,
-    OPT_LIGHTS, OPT_RT, OPT_ANISOTROPY, OPT_FOG, OPT_AA
+    OPT_LIGHTS, OPT_RT, OPT_ANISOTROPY, OPT_FOG, OPT_AA, OPT_LIGHT_STRENGTH,
+    OPT_RT_AMBIENT
 };
 
 int __stdcall vglSetOption(int id, int v)
@@ -2561,6 +2565,12 @@ int __stdcall vglSetOption(int id, int v)
         vgl_cfg.fog_scale = (float)vgl_cfg.fog_distance / 100.0f;
         break;
     case OPT_AA: vgl_cfg.antialias = v != 0; break;
+    case OPT_RT_AMBIENT:
+        vgl_cfg.rt_ambient = v < 0 ? 0 : v > 300 ? 300 : v;
+        break;
+    case OPT_LIGHT_STRENGTH:
+        vgl_cfg.light_strength = v < 0 ? 0 : v > 300 ? 300 : v;
+        break;
     default:
         if (id >= OPT_PROP_SIZE0 && id <= OPT_PROP_SIZE7) {
             int k = id - OPT_PROP_SIZE0, lo = (k & 1) ? 0 : 25,
@@ -3760,6 +3770,12 @@ static int post_scene(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *pre,
         ps.u[0][0] = (unsigned)rw; ps.u[0][1] = (unsigned)rh;
         ps.u[0][2] = sw; ps.u[0][3] = sh;
         ps.u[1][0] = (unsigned)s_scale;
+        {
+            /* 100% is a fifth of full light where none is traced. */
+            float amb = 0.20f * (float)vgl_cfg.rt_ambient / 100.0f;
+
+            memcpy(&ps.u[1][1], &amb, 4);
+        }
         src[0] = cur;
         src[1] = s_shadow_filt;
         dst = NEXT();
