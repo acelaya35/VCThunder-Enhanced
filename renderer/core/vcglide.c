@@ -369,20 +369,20 @@ void vgl_init(void)
     vgl_cfg.water          = cfg_num("VCGLIDE_WATER", 0) != 0;
     vgl_cfg.props          = (int)cfg_num("VCGLIDE_PROPS", 0);
     vgl_cfg.lights         = cfg_num("VCGLIDE_LIGHTS", 0) != 0;
-    vgl_cfg.light_strength = (int)cfg_num("VCGLIDE_LIGHT_STRENGTH", 100);
+    vgl_cfg.light_strength = (int)cfg_num("VCGLIDE_LIGHT_STRENGTH", 70);
     if (vgl_cfg.light_strength < 0) vgl_cfg.light_strength = 0;
     if (vgl_cfg.light_strength > 300) vgl_cfg.light_strength = 300;
-    vgl_cfg.light_radius   = (int)cfg_num("VCGLIDE_LIGHT_RADIUS", 100);
+    vgl_cfg.light_radius   = (int)cfg_num("VCGLIDE_LIGHT_RADIUS", 300);
     if (vgl_cfg.light_radius < 25) vgl_cfg.light_radius = 25;
     if (vgl_cfg.light_radius > 300) vgl_cfg.light_radius = 300;
     vgl_cfg.rt             = cfg_num("VCGLIDE_RT", 0) != 0;
-    vgl_cfg.rt_ambient     = (int)cfg_num("VCGLIDE_RT_AMBIENT", 100);
+    vgl_cfg.rt_ambient     = (int)cfg_num("VCGLIDE_RT_AMBIENT", 0);
     if (vgl_cfg.rt_ambient < 0) vgl_cfg.rt_ambient = 0;
     if (vgl_cfg.rt_ambient > 300) vgl_cfg.rt_ambient = 300;
     if (vgl_cfg.props > 200) vgl_cfg.props = 200;
     {
         /* [graphics] prop_*_scale and _variation, in percent. */
-        static const int def[8] = { 100, 13, 100, 50, 100, 50, 100, 50 };
+        static const int def[8] = { 100, 35, 45, 70, 65, 64, 100, 70 };
         int *ps = vgl_cfg.prop_sizes;
         char sz[96];
         int k;

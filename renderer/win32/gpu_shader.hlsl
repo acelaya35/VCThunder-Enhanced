@@ -845,8 +845,14 @@ MainPSOut main_ps(MainOut i)
             float ndl = 0.25 + 0.75 * saturate(dot(Ng, d / max(dist, 1.0e-3)));
             acc += lc * (att * att * ndl);
         }
-        src.rgb = uint3(clamp(float3(src.rgb) * (1.0 + acc) + 255.0 * acc * 0.05,
-                              0.0, 255.0));
+        /* Past full, scaled down as a whole rather than clipped channel by
+         * channel: clipping turns a strongly lit surface white, scaling
+         * keeps the light's own colour on it. */
+        float3 lit = float3(src.rgb) / 255.0 * (1.0 + acc) + acc * 0.05;
+        float top = max(lit.r, max(lit.g, lit.b));
+        if (top > 1.0)
+            lit /= top;
+        src.rgb = uint3(saturate(lit) * 255.0 + 0.5);
     }
     if (fog_on != 0) {
         /* fog_scale, raster.c's: 1 at the default multiplies exactly. */

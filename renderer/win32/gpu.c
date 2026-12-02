@@ -2029,7 +2029,9 @@ static float water_clock(void)
 #define EMIT_CELL    60.0f
 #define EMIT_REACH   2500.0f
 
-typedef struct { uint64_t key; int w, h; const uint8_t *px; } emit_tex_t;
+/* tint: the texture's own colour, its coloured texels counting most, so
+ * a boost flame's white-hot core does not wash its light out. */
+typedef struct { uint64_t key; int w, h; const uint8_t *px; float tint[3]; } emit_tex_t;
 static emit_tex_t s_emit_tex[EMIT_TEX];
 static int s_nemit_tex;
 
@@ -2056,6 +2058,27 @@ void __stdcall vglSetEmissive(uint32_t key_lo, uint32_t key_hi, int w, int h,
     if (!(px = (uint8_t *)malloc((size_t)w * h * 4)))
         return;
     memcpy(px, rgba, (size_t)w * h * 4);
+    {
+        double sum[3] = { 0, 0, 0 }, ws = 0.0, plain[3] = { 0, 0, 0 }, wp = 0.0;
+        int k;
+
+        for (i = 0; i < w * h; i++) {
+            double r = px[i * 4] / 255.0, g = px[i * 4 + 1] / 255.0,
+                   b = px[i * 4 + 2] / 255.0, a = px[i * 4 + 3] / 255.0;
+            double mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+            double mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+            double sat = mx > 0.0 ? (mx - mn) / mx : 0.0;
+            double l = (0.299 * r + 0.587 * g + 0.114 * b) * a;
+            double wt = l * sat * sat;
+
+            sum[0] += r * wt; sum[1] += g * wt; sum[2] += b * wt; ws += wt;
+            plain[0] += r * l; plain[1] += g * l; plain[2] += b * l; wp += l;
+        }
+        for (k = 0; k < 3; k++)
+            s_emit_tex[s_nemit_tex].tint[k] =
+                ws > 1e-3 ? (float)(sum[k] / ws)
+                          : wp > 0.0 ? (float)(plain[k] / wp) : 1.0f;
+    }
     s_emit_tex[s_nemit_tex].key = key;
     s_emit_tex[s_nemit_tex].w = w;
     s_emit_tex[s_nemit_tex].h = h;
@@ -2131,7 +2154,11 @@ static void emit_tri(const float *const v[3], const ps_data_t *ps)
         l = (0.299f * r + 0.587f * g + 0.114f * b) *
             (t->px[(y * t->w + x) * 4 + 3] / 255.0f);
         l = l * l;
-        rgb[0] += r * l; rgb[1] += g * l; rgb[2] += b * l;
+        /* The light's colour is the texture's own; where it is drawn says
+         * only how much (a white texel is as bright, not as white). */
+        (void)r; (void)g; (void)b;
+        rgb[0] += t->tint[0] * l; rgb[1] += t->tint[1] * l;
+        rgb[2] += t->tint[2] * l;
         wsum += l;
     }
     if (wsum < 0.04f)

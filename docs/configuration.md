@@ -157,16 +157,17 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   `full`) draws the whole finished picture, HUD included, like the cabinet's tube: a dark gap
   between the game's 400 rows, and with `full` the tube's curve, colour mask and dark corners. The
   rows need at least two window pixels each to show, so it wants a window of twice the raster or
-  more. All three are off by default and GPU only.
+  more. By default bloom is `normal`, colour grading `vivid` and the CRT look off; all three are
+  GPU only.
 - `ambient_occlusion` (`true` or `false`) and `sun_shafts` (`off`, `subtle`, `strong`) read the
   3D picture's depth: soft shadows where surfaces meet and fold, and rays from the sun and bright
   sky through what stands in front of it. They work on the scene before the HUD and menus go over
-  it, are off by default and are GPU only.
-- `material_lighting` (`true` or `false`, off by default) makes surfaces catch the sun: each 3D
+  it. Ambient occlusion is off and sun shafts `subtle` by default; both are GPU only.
+- `material_lighting` (`true` or `false`, on by default) makes surfaces catch the sun: each 3D
   texture's own detail is read as bumps, lit from the sun (Hydro's own, where its lens flare has
   shown it; from above and behind otherwise), with highlights on bright, shiny parts. It adds to
   the game's baked lighting rather than replacing it. GPU only.
-- `water_effects` (`true` or `false`, off by default) draws Hydro's water anew, placed in the
+- `water_effects` (`true` or `false`, on by default) draws Hydro's water anew, placed in the
   world from the game's camera, so nothing in it seams or slides with the game's water textures.
   The surface carries long crossing swells that reflect the sky and the sun; through it, bent as
   real water bends light, a deep riverbed of sandy dunes with boulders standing out of them (they
@@ -175,7 +176,7 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   reflection. The waterfalls become falling streaks of water and foam, in the shape of the
   game's sheets. It works on the water and waterfall material classes below. GPU only.
   The launcher calls it **Enhanced Water**. Under Advanced, `water_red`, `water_green` and
-  `water_blue` (50..150%, 100 by default) tint its colour, and `water_opacity` (40..400%, 100
+  `water_blue` (50..150%; 100, 100 and 140 by default) tint its colour, and `water_opacity` (40..400%, 120
   by default; "Water opacity") sets how much of the riverbed it hides: lower is more transparent,
   seeing deeper and reflecting less.
 - `traced_shadows` (`true` or `false`, off by default; the launcher's **Path Tracing**)
@@ -191,19 +192,19 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   frame, settled over frames where the world agrees and smoothed within each surface. Only what
   the game draws (and has lately drawn) can cast a shadow. Cut-out textures (the game's own palms)
   cast none. Demanding at high render scales. GPU only.
-  `rt_ambient` (0..300%, 100 by default; **Path Tracing ambient light** under Advanced, and
+  `rt_ambient` (0..300%, 0 by default; **Path Tracing ambient light** under Advanced, and
   **Ambient light** in the F11 menu) is a floor of light where neither the sun, the sky nor the
   bounce reaches, as in caves and tunnels; it fades out where the traced light is bright.
-- `glowing_lights` (`true` or `false`, off by default; the launcher's **Glowing lights**) makes
+- `glowing_lights` (`true` or `false`, on by default; the launcher's **Glowing lights**) makes
   Hydro's lights give off light: the boats' boost flames, the red and blue boost pickups, the
   ramps, the orange, blue and red turn signs, the checkpoint buoys, and lava (geysers, falls and
   the cracks in the cave walls). Their bright parts glow (and bloom, where `bloom` is on), and
   each frame they are gathered by place into up to 16 lights, each the colour of its own texture
   where it is drawn, that light the surfaces near them. Placed in the world from the game's
-  camera. `light_strength` (0..300%, 100 by default; **Light strength** under Advanced and in
-  the F11 menu) sets how much light they give off. `light_radius` (25..300%, 100 by default; **Light radius**)
+  camera. `light_strength` (0..300%, 70 by default; **Light strength** under Advanced and in
+  the F11 menu) sets how much light they give off. `light_radius` (25..300%, 300 by default; **Light radius**)
   sets how far it reaches. GPU only.
-- `prop_density` (0..200%, 0 by default, which is none; the launcher's **Prop density** slider)
+- `prop_density` (0..200%, 50 by default; 0 is none; the launcher's **Prop density** slider)
   stands 3D props on Hydro's ground: palm trees, bushes and ground cover (ferns, broad-leaved
   plants and grass tufts) on the grass, boulders on the sand and
   six kinds of hanging, twisting vine on the rock faces (thin ivy, a thick curtain, a leafy cluster, a
@@ -217,9 +218,10 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   [`shaders.md`](shaders.md).
   Under the advanced settings, each of four groups -- trees (`prop_tree_`), ground cover, which
   is the bushes and the ferns, plants and tufts (`prop_cover_`), boulders (`prop_boulder_`) and
-  vines (`prop_vine_`) -- has a `..._scale` (25..300%, 100 by default: its average size) and a
-  `..._variation` (0..90%, how far each one's size strays from the average either way; 13 by
-  default for the trees and 50 for the rest).
+  vines (`prop_vine_`) -- has a `..._scale` (25..300%: its average size; by default 100 for the trees and vines, 45 for
+  ground cover and 65 for boulders) and a
+  `..._variation` (0..90%, how far each one's size strays from the average either way; by
+  default 35 for the trees, 70 for ground cover and vines, and 64 for boulders).
 - **Material classes** (Hydro): the effects that treat water, waterfalls, grass, sand and rock
   differently need to know which textures are which. The first time Hydro opens `HT.R2` every
   track texture is sorted: `WAT1`/`WATR` by name are water (`WATR_W2n`, the waterfalls' sheets, are waterfall; the other `WATR_W` textures, spray and mist, none);
@@ -235,7 +237,7 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
 - `anisotropy` keeps 3D textures sharp where a surface is seen edge-on, the track ahead above
   all. Glide takes a texture's level from its longest step across a pixel, which blurs such a
   surface; with `2`..`16` the GPU takes a level up to that many times finer and that many samples
-  along the long step. `8` is the default; `1` draws it as the cabinet. The launcher's Anisotropic
+  along the long step. `16` is the default; `1` draws it as the cabinet. The launcher's Anisotropic
   Filtering slider has the steps Off, 2x, 4x, 8x and 16x. GPU only, at any
   `render_scale`.
 - The launcher shows `upscale_2d` and `texmag` as on/off boxes, where off is `bilinear` and on is
@@ -658,35 +660,35 @@ trims (§4.3.1).
 | `upscale_2d` | `catmull_rom` | `bilinear` \| `catmull_rom` \| `fsr1`; above `render_scale` 1 (§3.2) |
 | `texmag` | `catmull_rom` | `bilinear` \| `catmull_rom`; 3D textures above `render_scale` 1 (§3.2) |
 | `anti_aliasing` | `true` | `true` \| `false`; smooths the 3D picture's edges, GPU only (§3.2) |
-| `bloom` | `off` | `off` \| `subtle` \| `normal` \| `strong`; glow on the 3D picture's bright parts, GPU only (§3.2) |
-| `colour_grading` | `off` | `off` \| `vivid` \| `warm` \| `cool`; the 3D picture's contrast and colour, GPU only (§3.2) |
+| `bloom` | `normal` | `off` \| `subtle` \| `normal` \| `strong`; glow on the 3D picture's bright parts, GPU only (§3.2) |
+| `colour_grading` | `vivid` | `off` \| `vivid` \| `warm` \| `cool`; the 3D picture's contrast and colour, GPU only (§3.2) |
 | `ambient_occlusion` | `false` | `true` \| `false`; soft shadows where surfaces meet, GPU only (§3.2) |
-| `sun_shafts` | `off` | `off` \| `subtle` \| `strong`; rays from the sun and bright sky, GPU only (§3.2) |
-| `material_lighting` | `false` | `true` \| `false`; bumps and highlights from each texture, lit by the sun, GPU only (§3.2) |
-| `water_effects` | `false` | `true` \| `false`; clear water over a riverbed, and moving waterfalls, Hydro only, GPU only (§3.2) |
+| `sun_shafts` | `subtle` | `off` \| `subtle` \| `strong`; rays from the sun and bright sky, GPU only (§3.2) |
+| `material_lighting` | `true` | `true` \| `false`; bumps and highlights from each texture, lit by the sun, GPU only (§3.2) |
+| `water_effects` | `true` | `true` \| `false`; clear water over a riverbed, and moving waterfalls, Hydro only, GPU only (§3.2) |
 | `traced_shadows` | `false` | `true` \| `false`; sunlight for the painted-on shading, and ray-traced sun shadows, Hydro only, GPU only (§3.2) |
-| `glowing_lights` | `false` | `true` \| `false`; boost flames, pickups, ramps, signs, buoys and lava light what is near, Hydro only, GPU only (§3.2) |
-| `rt_ambient` | `100` | 0..300, %; Path Tracing's light where neither sun nor sky reaches, as in caves (§3.2) |
-| `light_strength` | `100` | 0..300, %; how much light Glowing lights give off onto what is near them (§3.2) |
-| `light_radius` | `100` | 25..300, %; how far that light reaches (§3.2) |
-| `prop_density` | `0` | 0..200, %; palm trees, bushes, boulders and vines on Hydro's ground, GPU only (§3.2) |
+| `glowing_lights` | `true` | `true` \| `false`; boost flames, pickups, ramps, signs, buoys and lava light what is near, Hydro only, GPU only (§3.2) |
+| `rt_ambient` | `0` | 0..300, %; Path Tracing's light where neither sun nor sky reaches, as in caves (§3.2) |
+| `light_strength` | `70` | 0..300, %; how much light Glowing lights give off onto what is near them (§3.2) |
+| `light_radius` | `300` | 25..300, %; how far that light reaches (§3.2) |
+| `prop_density` | `50` | 0..200, %; palm trees, bushes, boulders and vines on Hydro's ground, GPU only (§3.2) |
 | `prop_tree_scale` | `100` | 25..300, %; the palm trees' average size (§3.2) |
-| `prop_tree_variation` | `13` | 0..90, %; how far each of the palm trees strays from that size, either way (§3.2) |
-| `prop_cover_scale` | `100` | 25..300, %; the bushes and ground cover' average size (§3.2) |
-| `prop_cover_variation` | `50` | 0..90, %; how far each of the bushes and ground cover strays from that size, either way (§3.2) |
-| `prop_boulder_scale` | `100` | 25..300, %; the boulders' average size (§3.2) |
-| `prop_boulder_variation` | `50` | 0..90, %; how far each of the boulders strays from that size, either way (§3.2) |
+| `prop_tree_variation` | `35` | 0..90, %; how far each of the palm trees strays from that size, either way (§3.2) |
+| `prop_cover_scale` | `45` | 25..300, %; the bushes and ground cover' average size (§3.2) |
+| `prop_cover_variation` | `70` | 0..90, %; how far each of the bushes and ground cover strays from that size, either way (§3.2) |
+| `prop_boulder_scale` | `65` | 25..300, %; the boulders' average size (§3.2) |
+| `prop_boulder_variation` | `64` | 0..90, %; how far each of the boulders strays from that size, either way (§3.2) |
 | `prop_vine_scale` | `100` | 25..300, %; the vines' average size (§3.2) |
-| `prop_vine_variation` | `50` | 0..90, %; how far each of the vines strays from that size, either way (§3.2) |
+| `prop_vine_variation` | `70` | 0..90, %; how far each of the vines strays from that size, either way (§3.2) |
 | `water_red` | `100` | 50..150, %; Enhanced Water's red (§3.2) |
 | `water_green` | `100` | 50..150, %; Enhanced Water's green (§3.2) |
-| `water_blue` | `100` | 50..150, %; Enhanced Water's blue (§3.2) |
-| `water_opacity` | `100` | 40..400, %; how much of the riverbed it hides; lower is more transparent (§3.2) |
+| `water_blue` | `140` | 50..150, %; Enhanced Water's blue (§3.2) |
+| `water_opacity` | `120` | 40..400, %; how much of the riverbed it hides; lower is more transparent (§3.2) |
 | `crt` | `off` | `off` \| `scanlines` \| `full`; the whole picture as a tube monitor, GPU only (§3.2) |
-| `anisotropy` | `8` | 1..16; 1 is off. 3D textures seen edge-on, GPU only (§3.2) |
+| `anisotropy` | `16` | 1..16; 1 is off. 3D textures seen edge-on, GPU only (§3.2) |
 | `lod_distance` | `100` | 100..500 %: each mesh keeps its detail that much further away; 500 never lowers it. Hydro and Offroad; picture only, never the race |
 | `fog_distance` | `100` | 100..300 %: the fog closes in that much further away, in every renderer. It shows more of each course, and can show where a course stops being drawn |
-| `boost_effect` | `off` | `off` \| `subtle` \| `normal` \| `intense`: while boosting, the edges of the 3D picture streak outward from the point ahead (GPU only; the centre and the HUD stay sharp), Hydro's view widens 6, 12 or 18 degrees (Offroad widens its own with speed), and in both games the sound muffles as a boost goes on, fully after 20 s of it |
+| `boost_effect` | `normal` | `off` \| `subtle` \| `normal` \| `intense`: while boosting, the edges of the 3D picture streak outward from the point ahead (GPU only; the centre and the HUD stay sharp), Hydro's view widens 6, 12 or 18 degrees (Offroad widens its own with speed), and in both games the sound muffles as a boost goes on, fully after 20 s of it |
 | `frame_rate` | `30` | `30` \| `60` \| `120` \| `240`; 60 draws an interpolated picture between the game's own, 120 three and 240 seven, each at its own moment; a picture that cannot be ready in time is skipped, never late (§3.4) |
 | `vsync` | `auto` | `auto` \| `off`; `auto` never tears, `off` is for G-Sync/FreeSync; GPU only (§3.4) |
 | `aspect` | `raster` | `raster` \| `4:3` \| `16:9` \| `stretch`; `4:3` turns `widescreen` off |

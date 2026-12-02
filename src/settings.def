@@ -91,7 +91,7 @@ SETTING("graphics", "fog_distance",
              "original game; further can show where a course stops being "
              "drawn."))
 SETTING("graphics", "boost_effect",
-        STORE(VCT_STORE_ENUM, boost_effect, "off", "off|subtle|normal|intense",
+        STORE(VCT_STORE_ENUM, boost_effect, "normal", "off|subtle|normal|intense",
               0, 0),
         SHOW(GROUP_GFX_PICTURE, "Boost effect", ST_ENUM, SF_UNSHIPPED,
              WARNING_NONE,
@@ -123,13 +123,13 @@ SETTING("graphics", "anti_aliasing",
              "Smooths the jagged edges of the 3D picture. The HUD and menus "
              "stay sharp. Graphics card only."))
 SETTING("graphics", "bloom",
-        STORE(VCT_STORE_ENUM, bloom, "off", "off|subtle|normal|strong", 0, 0),
+        STORE(VCT_STORE_ENUM, bloom, "normal", "off|subtle|normal|strong", 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Bloom", ST_ENUM, SF_UNSHIPPED, WARNING_NONE,
              "A soft glow around the bright parts of the 3D picture: the sun, "
              "lights, explosions. The HUD and menus stay as they are. "
              "Graphics card only."))
 SETTING("graphics", "colour_grading",
-        STORE(VCT_STORE_ENUM, colour_grading, "off", "off|vivid|warm|cool", 0, 0),
+        STORE(VCT_STORE_ENUM, colour_grading, "vivid", "off|vivid|warm|cool", 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Colour grading", ST_ENUM, SF_UNSHIPPED,
              WARNING_NONE,
              "Gives the 3D picture more contrast and colour (vivid), or a warmer "
@@ -141,13 +141,13 @@ SETTING("graphics", "ambient_occlusion",
              "Soft shadows where surfaces meet and fold: corners, overhangs, "
              "where the shore meets the water. Graphics card only."))
 SETTING("graphics", "material_lighting",
-        STORE(VCT_STORE_BOOL, material_lighting, "false", NULL, 0, 0),
+        STORE(VCT_STORE_BOOL, material_lighting, "true", NULL, 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Material lighting", ST_BOOL, SF_UNSHIPPED,
              WARNING_NONE,
              "Surfaces catch the sun: bumps from each texture's own detail and "
              "highlights on bright, shiny parts. Graphics card only."))
 SETTING("graphics", "water_effects",
-        STORE(VCT_STORE_BOOL, water_effects, "false", NULL, 0, 0),
+        STORE(VCT_STORE_BOOL, water_effects, "true", NULL, 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Enhanced Water", ST_BOOL, SF_UNSHIPPED,
              WARNING_NONE,
              "Clear water over a riverbed of sand and boulders, with "
@@ -162,14 +162,14 @@ SETTING("graphics", "traced_shadows",
              "block. Demanding at high render scales. Hydro Thunder only; "
              "graphics card only."))
 SETTING("graphics", "glowing_lights",
-        STORE(VCT_STORE_BOOL, glowing_lights, "false", NULL, 0, 0),
+        STORE(VCT_STORE_BOOL, glowing_lights, "true", NULL, 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Glowing lights", ST_BOOL, SF_UNSHIPPED,
              WARNING_NONE,
              "Boost flames and pickups, ramps, turn signs, checkpoint buoys and "
              "lava glow and light up what is around them. Hydro Thunder only; "
              "graphics card only."))
 SETTING("graphics", "rt_ambient",
-        STORE(VCT_STORE_UINT, rt_ambient, "100", NULL, 0, 300),
+        STORE(VCT_STORE_UINT, rt_ambient, "0", NULL, 0, 300),
         SHOW(GROUP_GFX_PICTURE, "Path Tracing ambient light", ST_UINT,
              SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
              WARNING_NONE,
@@ -177,21 +177,21 @@ SETTING("graphics", "rt_ambient",
              "as in caves and tunnels. Higher is brighter; 0% is the traced "
              "light alone."))
 SETTING("graphics", "light_strength",
-        STORE(VCT_STORE_UINT, light_strength, "100", NULL, 0, 300),
+        STORE(VCT_STORE_UINT, light_strength, "70", NULL, 0, 300),
         SHOW(GROUP_GFX_PICTURE, "Light strength", ST_UINT,
              SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
              WARNING_NONE,
              "How much light Glowing lights' flames, pickups, signs, buoys "
              "and lava give off onto what is around them."))
 SETTING("graphics", "light_radius",
-        STORE(VCT_STORE_UINT, light_radius, "100", NULL, 25, 300),
+        STORE(VCT_STORE_UINT, light_radius, "300", NULL, 25, 300),
         SHOW(GROUP_GFX_PICTURE, "Light radius", ST_UINT,
              SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
              WARNING_NONE,
              "How far Glowing lights' light reaches from the flames, pickups, "
              "signs, buoys and lava that give it off."))
 SETTING("graphics", "prop_density",
-        STORE(VCT_STORE_UINT, prop_density, "0", NULL, 0, 200),
+        STORE(VCT_STORE_UINT, prop_density, "50", NULL, 0, 200),
         SHOW(GROUP_GFX_PICTURE, "Prop density", ST_UINT,
              SF_UNSHIPPED | SF_SLIDER | SF_PERCENT, WARNING_NONE,
              "Palm trees and bushes on the grass, boulders on the sand and "
@@ -205,35 +205,35 @@ SETTING("graphics", "prop_tree_scale",
              "The props' palm trees: their average size, as a share of the "
              "usual."))
 SETTING("graphics", "prop_tree_variation",
-        STORE(VCT_STORE_UINT, prop_tree_variation, "13", NULL, 0, 90),
+        STORE(VCT_STORE_UINT, prop_tree_variation, "35", NULL, 0, 90),
         SHOW(GROUP_GFX_PICTURE, "Tree size variation", ST_UINT,
              SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
              WARNING_NONE,
              "The props' palm trees: how far each one's size strays from "
              "the average, either way. 0% makes them all alike."))
 SETTING("graphics", "prop_cover_scale",
-        STORE(VCT_STORE_UINT, prop_cover_scale, "100", NULL, 25, 300),
+        STORE(VCT_STORE_UINT, prop_cover_scale, "45", NULL, 25, 300),
         SHOW(GROUP_GFX_PICTURE, "Ground cover scale", ST_UINT,
              SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
              WARNING_NONE,
              "The props' bushes, ferns, broad-leaved plants and grass tufts: their average size, as a share of the "
              "usual."))
 SETTING("graphics", "prop_cover_variation",
-        STORE(VCT_STORE_UINT, prop_cover_variation, "50", NULL, 0, 90),
+        STORE(VCT_STORE_UINT, prop_cover_variation, "70", NULL, 0, 90),
         SHOW(GROUP_GFX_PICTURE, "Ground cover size variation", ST_UINT,
              SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
              WARNING_NONE,
              "The props' bushes, ferns, broad-leaved plants and grass tufts: how far each one's size strays from "
              "the average, either way. 0% makes them all alike."))
 SETTING("graphics", "prop_boulder_scale",
-        STORE(VCT_STORE_UINT, prop_boulder_scale, "100", NULL, 25, 300),
+        STORE(VCT_STORE_UINT, prop_boulder_scale, "65", NULL, 25, 300),
         SHOW(GROUP_GFX_PICTURE, "Boulder scale", ST_UINT,
              SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
              WARNING_NONE,
              "The props' boulders: their average size, as a share of the "
              "usual."))
 SETTING("graphics", "prop_boulder_variation",
-        STORE(VCT_STORE_UINT, prop_boulder_variation, "50", NULL, 0, 90),
+        STORE(VCT_STORE_UINT, prop_boulder_variation, "64", NULL, 0, 90),
         SHOW(GROUP_GFX_PICTURE, "Boulder size variation", ST_UINT,
              SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
              WARNING_NONE,
@@ -247,7 +247,7 @@ SETTING("graphics", "prop_vine_scale",
              "The props' hanging vines: their average size, as a share of the "
              "usual."))
 SETTING("graphics", "prop_vine_variation",
-        STORE(VCT_STORE_UINT, prop_vine_variation, "50", NULL, 0, 90),
+        STORE(VCT_STORE_UINT, prop_vine_variation, "70", NULL, 0, 90),
         SHOW(GROUP_GFX_PICTURE, "Vine size variation", ST_UINT,
              SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
              WARNING_NONE,
@@ -266,20 +266,20 @@ SETTING("graphics", "water_green",
              WARNING_NONE,
              "Enhanced Water's green, as a share of its own colour."))
 SETTING("graphics", "water_blue",
-        STORE(VCT_STORE_UINT, water_blue, "100", NULL, 50, 150),
+        STORE(VCT_STORE_UINT, water_blue, "140", NULL, 50, 150),
         SHOW(GROUP_GFX_PICTURE, "Water blue", ST_UINT,
              SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
              WARNING_NONE,
              "Enhanced Water's blue, as a share of its own colour."))
 SETTING("graphics", "water_opacity",
-        STORE(VCT_STORE_UINT, water_opacity, "100", NULL, 40, 400),
+        STORE(VCT_STORE_UINT, water_opacity, "120", NULL, 40, 400),
         SHOW(GROUP_GFX_PICTURE, "Water opacity", ST_UINT,
              SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
              WARNING_NONE,
              "How much Enhanced Water hides the riverbed. Lower is more "
              "transparent: it sees deeper and reflects less."))
 SETTING("graphics", "sun_shafts",
-        STORE(VCT_STORE_ENUM, sun_shafts, "off", "off|subtle|strong", 0, 0),
+        STORE(VCT_STORE_ENUM, sun_shafts, "subtle", "off|subtle|strong", 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Sun shafts", ST_ENUM, SF_UNSHIPPED, WARNING_NONE,
              "Rays of light from the sun and bright sky through the scenery "
              "in front of it. Graphics card only."))
@@ -290,7 +290,7 @@ SETTING("graphics", "crt",
              "scanlines, or scanlines with the tube's curve and colour mask. "
              "Scanlines show best with a large window. Graphics card only."))
 SETTING("graphics", "anisotropy",
-        STORE(VCT_STORE_UINT, anisotropy, "8", NULL, 1, 16),
+        STORE(VCT_STORE_UINT, anisotropy, "16", NULL, 1, 16),
         SHOW(GROUP_GFX_PICTURE, "Anisotropic Filtering", ST_UINT,
              SF_UNSHIPPED | SF_SLIDER, WARNING_NONE,
              "Keeps the track ahead and other surfaces seen edge-on sharp "
