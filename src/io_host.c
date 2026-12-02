@@ -196,9 +196,19 @@ static int input_enabled(void)
     return pid == GetCurrentProcessId();
 }
 
+/* While the in-game menu (F11) is open, the keyboard is its own: the game
+ * sees every key up. */
+static int s_key_grab;
+
+void io_host_grab_keys(int on)
+{
+    s_key_grab = on != 0;
+}
+
 static int key_down(int vk)
 {
-    return vk && s_input_active && (GetAsyncKeyState(vk) & 0x8000) != 0;
+    return vk && s_input_active && !s_key_grab &&
+           (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 
 /* The map's deadzone, as a fraction. The arithmetic itself is io.h's, shared

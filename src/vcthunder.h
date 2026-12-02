@@ -872,6 +872,10 @@ void window_hotkeys(void);          /* Alt+Enter; call once per frame */
 
 int  window_gone(void);             /* no visible window, twice running */
 int  window_input_focused(void);    /* the [controls] input_background policy */
+/* F11's in-game enhancements menu (tweak_menu.c), once a frame. */
+void tweak_menu_frame(HMODULE glide);
+int  tweak_menu_holds_escape(void);   /* Escape is the menu's, not a quit */
+void glide_vanilla_off(void);         /* F12's plain game ends */
 
 /* `aspect` names an output shape. Defined in window.c, which is the file that
  * turns one into a client rectangle; config.c uses them to settle `aspect`
@@ -985,7 +989,7 @@ typedef struct {
     int  material_lighting; /* bumps and highlights from the textures */
     int  water_effects;     /* clear water, riverbed, moving waterfalls */
     unsigned water_red, water_green, water_blue; /* its colour, % each   */
-    unsigned water_clarity; /* how much of the bed shows, %             */
+    unsigned water_opacity; /* how much of the bed it hides, %          */
     unsigned prop_density;  /* trees, bushes, boulders, vines: %; 0 none */
     unsigned prop_tree_scale, prop_tree_variation; /* palm trees: size, +/- %  */
     unsigned prop_cover_scale, prop_cover_variation; /* bushes, ferns, broad-leaved plants and grass tufts: size, +/- %  */

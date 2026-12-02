@@ -249,13 +249,13 @@ SETTING("graphics", "water_blue",
              SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
              WARNING_NONE,
              "Enhanced Water's blue, as a share of its own colour."))
-SETTING("graphics", "water_clarity",
-        STORE(VCT_STORE_UINT, water_clarity, "100", NULL, 25, 250),
-        SHOW(GROUP_GFX_PICTURE, "Water transparency", ST_UINT,
+SETTING("graphics", "water_opacity",
+        STORE(VCT_STORE_UINT, water_opacity, "100", NULL, 40, 400),
+        SHOW(GROUP_GFX_PICTURE, "Water opacity", ST_UINT,
              SF_ADVANCED | SF_UNSHIPPED | SF_SLIDER | SF_PERCENT,
              WARNING_NONE,
-             "How much of the riverbed Enhanced Water lets through. Higher "
-             "sees deeper and reflects less."))
+             "How much Enhanced Water hides the riverbed. Lower is more "
+             "transparent: it sees deeper and reflects less."))
 SETTING("graphics", "sun_shafts",
         STORE(VCT_STORE_ENUM, sun_shafts, "off", "off|subtle|strong", 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Sun shafts", ST_ENUM, SF_UNSHIPPED, WARNING_NONE,

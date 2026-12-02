@@ -39,6 +39,7 @@ typedef struct {
     int confirmed, strikes;
     unsigned confirmed_at;              /* the frame it was                 */
     int hits;                           /* agreeing sightings before        */
+    float su;                           /* its size's draw, 0..1            */
 } prop_t;
 
 static prop_t s_prop[PROP_MAX];
@@ -186,18 +187,46 @@ static void rehash(void)
     }
 }
 
-void props_configure(int density_pct, const int sizes_pct[8])
+/* A prop's size, from its kind's group and its draw u. */
+static float prop_size(int k, float u)
+{
+    return (1.0f + s_kvary[k] * (2.0f * u - 1.0f)) * k_kind[k].size *
+           s_kscale[k];
+}
+
+static void sizes_from(const int sizes_pct[8])
 {
     /* The settings' four groups, by kind: trees, ground cover (the bushes
      * and the cover), boulders, vines. */
     static const int group[PROP_GROUPS] = { 0, 1, 2, 3, 1 };
     int k;
 
-    s_density = density_pct <= 0 ? 0.0f : (float)density_pct / 100.0f;
     for (k = 0; k < PROP_GROUPS; k++) {
         s_kscale[k] = (float)sizes_pct[group[k] * 2] / 100.0f;
         s_kvary[k] = (float)sizes_pct[group[k] * 2 + 1] / 100.0f;
     }
+}
+
+/* The in-game menu's sizes: the props already standing take them at
+ * once, where they stand. */
+void props_resize(const int sizes_pct[8])
+{
+    int i;
+
+    sizes_from(sizes_pct);
+    for (i = 0; i < s_nprop; i++) {
+        int kind = (int)s_prop[i].b[1];
+        int k = kind >= PROP_KIND_COVER ? PROP_COVER
+              : kind >= PROP_VINES ? PROP_VINES : kind;
+
+        s_prop[i].b[0] = prop_size(k, s_prop[i].su);
+    }
+}
+
+void props_configure(int density_pct, const int sizes_pct[8])
+{
+    s_density = density_pct <= 0 ? 0.0f : (float)density_pct / 100.0f;
+    sizes_from(sizes_pct);
     s_nprop = 0;
     memset(s_hash, 0, sizeof s_hash);
     s_nwater = 0;
@@ -244,7 +273,7 @@ static void make_room(void)
 static const float *s_cam_now;
 
 static void add(uint64_t key, const float p[3], float yaw, float scale,
-                float kind, const float n[3], float dist)
+                float su, float kind, const float n[3], float dist)
 {
     unsigned slot = (unsigned)mix64(key) & (PROP_HASH - 1);
     prop_t *e;
@@ -308,13 +337,14 @@ static void add(uint64_t key, const float p[3], float yaw, float scale,
         make_room();
         if (s_nprop >= PROP_MAX)
             return;
-        add(key, p, yaw, scale, kind, n, dist);
+        add(key, p, yaw, scale, su, kind, n, dist);
         return;
     }
     e = &s_prop[s_nprop];
     e->key = key;
     e->a[0] = p[0]; e->a[1] = p[1]; e->a[2] = p[2]; e->a[3] = yaw;
     e->b[0] = scale; e->b[1] = kind; e->b[2] = n[0]; e->b[3] = n[2];
+    e->su = su;
     e->dist = dist;
     e->seen = s_frame;
     e->confirmed = 0;
@@ -422,9 +452,7 @@ void props_ground(const float P[3][3], int cls, const float cam[3])
                 if (k == PROP_COVER)
                     kind = (float)(PROP_KIND_COVER + (int)((h >> 52) % 3u));
                 add(key, p, unit(h, 40) * 6.2831853f,
-                    (1.0f + s_kvary[k] * (2.0f * unit(h, 24) - 1.0f)) *
-                    k_kind[k].size * s_kscale[k],
-                    kind, n, d);
+                    prop_size(k, unit(h, 24)), unit(h, 24), kind, n, d);
             }
     }
 }

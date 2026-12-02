@@ -2504,6 +2504,157 @@ void __stdcall vglVanilla(int on)
                                   : "enhancements back on");
 }
 
+/* The host's in-game menu (F11): one enhancement's value, as it runs. The
+ * ids are the host's (src/tweak_menu.c). 1 when it shows at once; 0 when
+ * it needs a restart (what draws through the layer, when the game began
+ * without it). */
+enum {
+    OPT_BLOOM, OPT_GRADE, OPT_CRT, OPT_AO, OPT_SHAFTS, OPT_SPEED_BLUR,
+    OPT_MATERIAL, OPT_WATER, OPT_WATER_RED, OPT_WATER_GREEN, OPT_WATER_BLUE,
+    OPT_WATER_CLARITY, OPT_PROPS, OPT_PROP_SIZE0, OPT_PROP_SIZE7 = OPT_PROP_SIZE0 + 7,
+    OPT_LIGHTS, OPT_RT, OPT_ANISOTROPY, OPT_FOG, OPT_AA
+};
+
+int __stdcall vglSetOption(int id, int v)
+{
+    int layer = id == OPT_BLOOM || id == OPT_GRADE || id == OPT_AO ||
+                id == OPT_SHAFTS || id == OPT_SPEED_BLUR || id == OPT_PROPS ||
+                (id >= OPT_PROP_SIZE0 && id <= OPT_PROP_SIZE7) ||
+                id == OPT_RT || id == OPT_AA;
+
+    if (layer && !s_layered)
+        return 0;
+    flush_batch();
+    switch (id) {
+    case OPT_BLOOM: vgl_cfg.bloom = v < 0 ? 0 : v > 3 ? 3 : v; break;
+    case OPT_GRADE: vgl_cfg.grade = v < 0 ? 0 : v > 3 ? 3 : v; break;
+    case OPT_CRT: vgl_cfg.crt = v < 0 ? 0 : v > 2 ? 2 : v; break;
+    case OPT_AO: vgl_cfg.ao = v != 0; break;
+    case OPT_SHAFTS: vgl_cfg.shafts = v < 0 ? 0 : v > 2 ? 2 : v; break;
+    case OPT_SPEED_BLUR: vgl_cfg.speed_blur = v < 0 ? 0 : v > 3 ? 3 : v; break;
+    case OPT_MATERIAL: vgl_cfg.material = v != 0; break;
+    case OPT_WATER: vgl_cfg.water = v != 0; break;
+    case OPT_WATER_RED: case OPT_WATER_GREEN: case OPT_WATER_BLUE:
+    case OPT_WATER_CLARITY:
+        vgl_cfg.water_look[id - OPT_WATER_RED] = v < 25 ? 25 : v > 250 ? 250 : v;
+        break;
+    case OPT_PROPS:
+        vgl_cfg.props = v < 0 ? 0 : v > 200 ? 200 : v;
+        props_configure(vgl_cfg.props, vgl_cfg.prop_sizes);
+        break;
+    case OPT_LIGHTS:
+        vgl_cfg.lights = v != 0;
+        s_nlight = 0;
+        break;
+    case OPT_RT:
+        if ((v != 0) != (vgl_cfg.rt != 0)) {
+            vgl_cfg.rt = v != 0;
+            s_shadow_have = 0;
+            rt_forget();
+            /* Which textures are cut out is learned as they load. */
+            texture_hd_refresh();
+        }
+        break;
+    case OPT_ANISOTROPY: vgl_cfg.anisotropy = v < 1 ? 1 : v > 16 ? 16 : v; break;
+    case OPT_FOG:
+        vgl_cfg.fog_distance = v < 100 ? 100 : v > 300 ? 300 : v;
+        vgl_cfg.fog_scale = (float)vgl_cfg.fog_distance / 100.0f;
+        break;
+    case OPT_AA: vgl_cfg.antialias = v != 0; break;
+    default:
+        if (id >= OPT_PROP_SIZE0 && id <= OPT_PROP_SIZE7) {
+            int k = id - OPT_PROP_SIZE0, lo = (k & 1) ? 0 : 25,
+                hi = (k & 1) ? 90 : 300;
+
+            vgl_cfg.prop_sizes[k] = v < lo ? lo : v > hi ? hi : v;
+            props_resize(vgl_cfg.prop_sizes);
+            break;
+        }
+        return 0;
+    }
+    s_draw_state.valid = 0;
+    return 1;
+}
+
+/* The in-game menu's picture, premultiplied RGBA, laid over the window's
+ * top left as it is presented; w 0 takes it away. */
+static uint8_t *s_menu_px;
+static size_t s_menu_cap;
+static int s_menu_w, s_menu_h, s_menu_dirty, s_menu_tex_w, s_menu_tex_h;
+static SDL_GPUTexture *s_menu_tex;
+static SDL_GPUGraphicsPipeline *s_menu_pipe;
+
+void __stdcall vglMenuImage(int w, int h, const void *rgba)
+{
+    if (w <= 0 || h <= 0 || !rgba || w > 4096 || h > 4096) {
+        s_menu_w = s_menu_h = 0;
+        return;
+    }
+    if ((size_t)w * h * 4 > s_menu_cap) {
+        uint8_t *n = (uint8_t *)realloc(s_menu_px, (size_t)w * h * 4);
+
+        if (!n)
+            return;
+        s_menu_px = n;
+        s_menu_cap = (size_t)w * h * 4;
+    }
+    memcpy(s_menu_px, rgba, (size_t)w * h * 4);
+    s_menu_w = w;
+    s_menu_h = h;
+    s_menu_dirty = 1;
+}
+
+static void menu_upload(void)
+{
+    if (!s_menu_w || !s_menu_dirty || s_lost)
+        return;
+    if (s_menu_tex && (s_menu_tex_w != s_menu_w || s_menu_tex_h != s_menu_h)) {
+        SDL_ReleaseGPUTexture(device(), s_menu_tex);
+        s_menu_tex = NULL;
+    }
+    if (!s_menu_tex) {
+        s_menu_tex = make_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                                  SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                                  (unsigned)s_menu_w, (unsigned)s_menu_h, 1);
+        if (!s_menu_tex)
+            return;
+        s_menu_tex_w = s_menu_w;
+        s_menu_tex_h = s_menu_h;
+    }
+    if (queue_rgba(s_menu_tex, 0, (unsigned)s_menu_w, (unsigned)s_menu_h,
+                   s_menu_px))
+        s_menu_dirty = 0;
+}
+
+static void menu_present(SDL_GPUTexture *swap, Uint32 cw, Uint32 ch)
+{
+    SDL_GPUColorTargetInfo ct;
+    SDL_GPURenderPass *pass;
+    vgl_rect_t r;
+    int s;
+
+    if (!s_menu_w || !s_menu_tex || s_menu_dirty || !cw || !ch)
+        return;
+    if (!s_menu_pipe && present_sampler())
+        s_menu_pipe = swapchain_pipeline(1);
+    if (!s_menu_pipe)
+        return;
+    s = (int)ch / 1100 + 1;
+    r.x = 28 * s;
+    r.y = 28 * s;
+    r.w = s_menu_w * s;
+    r.h = s_menu_h * s;
+    memset(&ct, 0, sizeof ct);
+    ct.texture = swap;
+    ct.load_op = SDL_GPU_LOADOP_LOAD;
+    ct.store_op = SDL_GPU_STOREOP_STORE;
+    pass = SDL_BeginGPURenderPass(s_cmd, &ct, 1, NULL);
+    if (!pass)
+        return;
+    swapchain_quad(pass, s_menu_pipe, s_menu_tex, cw, ch, &r);
+    SDL_EndGPURenderPass(pass);
+}
+
 void __stdcall vglSetMaterial(int on)
 {
     vgl_cfg.material = on != 0;
@@ -3859,6 +4010,7 @@ static void present_frame(void)
         LARGE_INTEGER t0, t1;
 
         QueryPerformanceCounter(&t0);
+        menu_upload();
         prepare_display(cmd);
         QueryPerformanceCounter(&t1);
         s_tm_post += elapsed_ms(t0, t1);
@@ -3872,6 +4024,7 @@ static void present_frame(void)
         blit(cmd, s_display, 0, 0, s_rw * s_scale, s_rh * s_scale,
              swap, pic.x, pic.y, pic.w, pic.h, SDL_GPU_LOADOP_CLEAR,
              SDL_GPU_FILTER_LINEAR);
+    menu_present(swap, cw, ch);
     {
         LARGE_INTEGER t0, t1;
 

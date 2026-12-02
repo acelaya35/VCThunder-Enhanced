@@ -569,7 +569,10 @@ static void vcglide_configure(void)
         char wv[48];
 
         snprintf(wv, sizeof wv, "%u,%u,%u,%u", g_cfg.water_red,
-                 g_cfg.water_green, g_cfg.water_blue, g_cfg.water_clarity);
+                 g_cfg.water_green, g_cfg.water_blue,
+                 /* the renderer's clarity is opacity's inverse */
+                 (10000u + g_cfg.water_opacity / 2u) /
+                     (g_cfg.water_opacity ? g_cfg.water_opacity : 100u));
         SetEnvironmentVariableA("VCGLIDE_WATER_LOOK", wv);
         snprintf(wv, sizeof wv, "%u", g_cfg.prop_density);
         SetEnvironmentVariableA("VCGLIDE_PROPS", wv);
@@ -1611,7 +1614,8 @@ void glide_answer_window(void)
 {
     MSG msg;
 
-    if (escape_down())
+    /* Escape closes the F11 menu, and quits only once it is let go. */
+    if (escape_down() && !tweak_menu_holds_escape())
         shim_exit(0, "Escape pressed");
     while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
         if (close_requested(&msg))
@@ -1619,32 +1623,6 @@ void glide_answer_window(void)
         TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }
-}
-
-/* F11 switches [graphics] material_lighting on and off as the game runs, to
- * compare; the ini's value is where it starts. */
-static void material_key(void)
-{
-    typedef void (__stdcall *material_fn)(int);
-    static material_fn fn;
-    static int looked, down, on = -1;
-    int d;
-
-    if (!looked && s_glide) {
-        looked = 1;
-        fn = (material_fn)(void *)GetProcAddress(s_glide, "vglSetMaterial@4");
-    }
-    if (!fn)
-        return;
-    if (on < 0)
-        on = g_cfg.material_lighting != 0;
-    d = io_host_key_down(VK_F11);
-    if (d && !down) {
-        on = !on;
-        fn(on);
-        LOGI("graphics: F11: material lighting %s", on ? "on" : "off");
-    }
-    down = d;
 }
 
 /* F10 tints every 3D surface by its material class (materials.c), to check
@@ -1675,26 +1653,44 @@ static void class_view_key(void)
 /* F12 turns every enhancement off, to see the game as it was (the render
  * scale, aspect and widescreen stay, as they cannot change as it runs);
  * F12 again turns them back on. */
+typedef void (__stdcall *vanilla_fn_t)(int);
+static vanilla_fn_t s_vanilla_fn;
+static int s_vanilla_looked, s_vanilla_on, s_vanilla_down;
+
+static void vanilla_look(void)
+{
+    if (!s_vanilla_looked && s_glide) {
+        s_vanilla_looked = 1;
+        s_vanilla_fn = (vanilla_fn_t)(void *)GetProcAddress(s_glide,
+                                                            "vglVanilla@4");
+    }
+}
+
 static void vanilla_key(void)
 {
-    typedef void (__stdcall *vanilla_fn)(int);
-    static vanilla_fn fn;
-    static int looked, down, on;
     int d;
 
-    if (!looked && s_glide) {
-        looked = 1;
-        fn = (vanilla_fn)(void *)GetProcAddress(s_glide, "vglVanilla@4");
-    }
-    if (!fn)
+    vanilla_look();
+    if (!s_vanilla_fn)
         return;
     d = io_host_key_down(VK_F12);
-    if (d && !down) {
-        on = !on;
-        fn(on);
-        LOGI("graphics: F12: %s", on ? "vanilla" : "enhanced");
+    if (d && !s_vanilla_down) {
+        s_vanilla_on = !s_vanilla_on;
+        s_vanilla_fn(s_vanilla_on);
+        LOGI("graphics: F12: %s", s_vanilla_on ? "vanilla" : "enhanced");
     }
-    down = d;
+    s_vanilla_down = d;
+}
+
+/* The F11 menu changes the enhanced game, so it ends F12's plain one. */
+void glide_vanilla_off(void)
+{
+    vanilla_look();
+    if (s_vanilla_fn && s_vanilla_on) {
+        s_vanilla_on = 0;
+        s_vanilla_fn(0);
+        LOGI("graphics: F12: enhanced (the F11 menu opened)");
+    }
 }
 
 /* F9 pauses the game on the picture just shown, for a screenshot; F9 again
@@ -1734,7 +1730,7 @@ static void gl_buffer_swap(int interval)
 
     ws_frame_boundary();
     boost_frame();
-    material_key();
+    tweak_menu_frame(s_glide);
     class_view_key();
     vanilla_key();
     /* Both titles fill their checksum cells during module init, well before

@@ -213,6 +213,7 @@ enum { PROP_PALMS_FAR = PROP_GROUPS, PROP_DRAW_GROUPS };
 typedef struct { float a[4], b[4]; } prop_inst_t;
 
 void props_configure(int density_pct, const int sizes_pct[8]);
+void props_resize(const int sizes_pct[8]);
 int  props_on(void);
 /* F12: every enhancement off, the game as it was; gpu_tex.c draws the
  * game's own textures in place of the HD pictures while it is. */

@@ -283,6 +283,7 @@ static inline int io_pad_bound(const io_pad_bind_t *bind)
 
 /* Declared here as well as below: the inline underneath calls it. */
 int io_host_key_down(int vk);
+void io_host_grab_keys(int on);     /* the in-game menu has the keyboard */
 
 /* DOWN ON ANY OF THE KEYS THE BINDING NAMES. A zero element is NONE. */
 static inline int io_key_down(const io_key_bind_t *bind)

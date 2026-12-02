@@ -165,8 +165,7 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
 - `material_lighting` (`true` or `false`, off by default) makes surfaces catch the sun: each 3D
   texture's own detail is read as bumps, lit from the sun (Hydro's own, where its lens flare has
   shown it; from above and behind otherwise), with highlights on bright, shiny parts. It adds to
-  the game's baked lighting rather than replacing it. GPU only. **F11** switches it on and off
-  during play, to compare; the setting is where it starts.
+  the game's baked lighting rather than replacing it. GPU only.
 - `water_effects` (`true` or `false`, off by default) draws Hydro's water anew, placed in the
   world from the game's camera, so nothing in it seams or slides with the game's water textures.
   The surface carries long crossing swells that reflect the sky and the sun; through it, bent as
@@ -176,9 +175,9 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   reflection. The waterfalls become falling streaks of water and foam, in the shape of the
   game's sheets. It works on the water and waterfall material classes below. GPU only.
   The launcher calls it **Enhanced Water**. Under Advanced, `water_red`, `water_green` and
-  `water_blue` (50..150%, 100 by default) tint its colour, and `water_clarity` (25..250%, 100
-  by default; "Water transparency") sets how much of the riverbed shows: higher sees deeper and
-  reflects less.
+  `water_blue` (50..150%, 100 by default) tint its colour, and `water_opacity` (40..400%, 100
+  by default; "Water opacity") sets how much of the riverbed it hides: lower is more transparent,
+  seeing deeper and reflecting less.
 - `traced_shadows` (`true` or `false`, off by default; the launcher's **Path Tracing**)
   replaces Hydro's painted-on shading with traced light. On solid 3D surfaces the game's
   per-corner shading is dropped for sky light plus the sun by each surface's facing; then, after
@@ -262,6 +261,18 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   number). A file that cannot be used is named in the log with the reason, and the game runs
   without it; so is art that frames nothing, a transparent area that reaches both sides of the
   image or three of its edges.
+
+**F11** during play opens the enhancements menu over the picture's top left: path tracing,
+glowing lights, material lighting, ambient occlusion, sun shafts, anti-aliasing, bloom, colour
+grading, the CRT effect, anisotropy, fog distance, Enhanced Water and its colour and opacity, and
+the props' density and sizes. **Up** and **Down** choose a row, **Left** and **Right** change it
+(held, they repeat), and each change shows at once. **Save to vcthunder.ini** (Enter) writes the
+values to `[graphics]`; **Undo changes since the last save** puts them back. **F11** or
+**Escape** closes it (Escape quits the game only when the menu is closed). While it is open the
+game sees no keys. The effects drawn through the renderer's layer -- anti-aliasing, bloom, colour
+grading, ambient occlusion, sun shafts, path tracing and the props -- cannot start in a game that
+began with all of them off at a render scale of 1; their rows say *restart* then, and a saved
+value takes effect at the next start. GPU only.
 
 **F12** during play turns every enhancement off at once, to see the game as it was: anti-aliasing,
 bloom, colour grading, the CRT look, ambient occlusion, sun shafts, the speed blur, material
@@ -658,7 +669,7 @@ trims (§4.3.1).
 | `water_red` | `100` | 50..150, %; Enhanced Water's red (§3.2) |
 | `water_green` | `100` | 50..150, %; Enhanced Water's green (§3.2) |
 | `water_blue` | `100` | 50..150, %; Enhanced Water's blue (§3.2) |
-| `water_clarity` | `100` | 25..250, %; how much of the riverbed shows (§3.2) |
+| `water_opacity` | `100` | 40..400, %; how much of the riverbed it hides; lower is more transparent (§3.2) |
 | `crt` | `off` | `off` \| `scanlines` \| `full`; the whole picture as a tube monitor, GPU only (§3.2) |
 | `anisotropy` | `8` | 1..16; 1 is off. 3D textures seen edge-on, GPU only (§3.2) |
 | `lod_distance` | `100` | 100..500 %: each mesh keeps its detail that much further away; 500 never lowers it. Hydro and Offroad; picture only, never the race |
