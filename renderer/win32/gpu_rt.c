@@ -1,18 +1,22 @@
 /* gpu_rt.c -- [graphics] traced_shadows: the frame's world, for tracing.
  * SPDX-License-Identifier: MIT.  Copyright (c) 2026 VCThunder contributors.
  *
- * Each frame the solid 3D triangles the game draws, rebuilt in the world
- * from its camera (gpu.c), are gathered here, and at the frame's end a
- * bounding volume hierarchy is built over them for the shadow pass to
- * trace sun rays through on the GPU. Only what the game drew can cast a
- * shadow: it draws what is on the screen.
+ * Two bounding volume hierarchies are traced together. The frame's own
+ * solid triangles, rebuilt in the world from the game's camera (gpu.c),
+ * are a small one built each frame: they include the boats, which move.
+ * The rest -- the props' stand-ins and the ground kept from the last two
+ * seconds that is now off the screen (the game draws only what is on it,
+ * and a shadow would come and go as the camera turned) -- is a larger one
+ * that changes slowly and is built only every tenth frame.
  *
  * Built by splitting at the median of the longest axis of the centroids,
  * four triangles or fewer to a leaf. Nodes are two float4 each: the box's
  * low corner with, in .w, the first child (inner) or first triangle (leaf)
  * as a uint; the high corner with, in .w, the count of triangles (0 for an
- * inner node, whose second child is the first's neighbour). Triangles
- * are three float4: a corner and the two edges from it.
+ * inner node, whose second child is the first's neighbour). Triangles are
+ * three float4: a corner and the two edges from it. Indices are within the
+ * tree; the shader adds the static tree's place (RT_STATIC_NODE_BASE,
+ * RT_STATIC_TRI_BASE).
  *
  * Nothing here touches the GPU.
  */
@@ -21,57 +25,77 @@
 #include <math.h>
 #include <string.h>
 
-/* Earlier frames' triangles, kept a little while: the game draws only
- * what is on the screen, so the ground and rock just off it would cast no
- * shadow and a shadow would come and go as the camera turned. Every 20th
- * frame's solid triangles are kept (all but those near the camera: the
- * boats, which move); six such, two seconds' worth, and those of them now
- * off the screen are traced with the frame's own. */
+/* The frame's own. */
+static float s_tri[RT_DYN_TRIS][9];
+static int s_ntri;
+/* The props' stand-ins, this frame. */
+static float s_proxy[RT_STATIC_TRIS][9];
+static int s_nproxy;
+
+/* Earlier frames' own, every 20th, all but those near the camera (the
+ * boats); four such. */
 #define RT_SNAPS     4
 #define RT_SNAP_MAX  8192
 static float s_snap[RT_SNAPS][RT_SNAP_MAX][9];
 static int s_snap_n[RT_SNAPS], s_snap_at;
 static unsigned s_frames;
-static int s_nown = -1;                 /* the frame's own, before joining */
 
-static float s_tri[RT_MAX_TRIS][9];
-static float s_cen[RT_MAX_TRIS][3];
-static uint32_t s_idx[RT_MAX_TRIS];
-static int s_ntri;
-
-static float s_node[RT_MAX_TRIS * 2][8];
-static float s_out_tri[RT_MAX_TRIS][12];
+/* Building: the input, its centroids and order, and the outputs. */
+static float s_in[RT_STATIC_TRIS][9];
+static float s_cen[RT_STATIC_TRIS][3];
+static uint32_t s_idx[RT_STATIC_TRIS];
+static float (*s_node)[8];
 static int s_nnode;
+
+static float s_dyn_node[RT_DYN_TRIS * 2][8];
+static float s_dyn_tri[RT_DYN_TRIS][12];
+static float s_st_node[RT_STATIC_TRIS * 2][8];
+static float s_st_tri[RT_STATIC_TRIS][12];
 
 void rt_reset(void)
 {
     s_ntri = 0;
-    s_nown = -1;
+    s_nproxy = 0;
 }
 
 int rt_count(void)
 {
-    return s_nown >= 0 ? s_nown : s_ntri;
+    return s_ntri;
 }
 
-/* The frame's triangles become a snapshot every 20th frame; call before
- * rt_reset. */
+void rt_add(const float P[3][3])
+{
+    if (s_ntri >= RT_DYN_TRIS)
+        return;
+    memcpy(s_tri[s_ntri], P, 36);
+    s_ntri++;
+}
+
+void rt_add_proxy(const float P[3][3])
+{
+    if (s_nproxy >= RT_STATIC_TRIS / 2)
+        return;
+    memcpy(s_proxy[s_nproxy], P, 36);
+    s_nproxy++;
+}
+
 void rt_keep(const float cam[3])
 {
-    int i, n = 0, k, own = rt_count();
+    int i, n = 0, k;
 
-    if (++s_frames % 20u != 0u || own <= 0)
+    if (++s_frames % 20u != 0u || s_ntri <= 0)
         return;
     s_snap_at = (s_snap_at + 1) % RT_SNAPS;
-    for (i = 0; i < own && n < RT_SNAP_MAX; i++) {
+    for (i = 0; i < s_ntri && n < RT_SNAP_MAX; i++) {
         float d2 = 0.0f;
 
         for (k = 0; k < 3; k++) {
-            float d = s_cen[i][k] - cam[k];
+            float c = (s_tri[i][k] + s_tri[i][3 + k] + s_tri[i][6 + k]) / 3.0f;
+            float d = c - cam[k];
             d2 += d * d;
         }
         if (d2 < 150.0f * 150.0f)
-            continue;                   /* the boats near the camera move */
+            continue;
         memcpy(s_snap[s_snap_at][n++], s_tri[i], sizeof s_tri[i]);
     }
     s_snap_n[s_snap_at] = n;
@@ -80,65 +104,6 @@ void rt_keep(const float cam[3])
 void rt_forget(void)
 {
     memset(s_snap_n, 0, sizeof s_snap_n);
-}
-
-/* The kept triangles that are off the screen now, joined to the frame's:
- * view is the camera (24 floats as the game keeps it), the projection's
- * focal length and the picture's centre and half size in Glide pixels, and
- * the world units per w. */
-void rt_join_kept(const float *view, float f, float cx, float cy, float hw,
-                  float hh, float wscale)
-{
-    int s, i, k;
-
-    if (s_nown < 0)
-        s_nown = s_ntri;
-    for (s = 0; s < RT_SNAPS; s++)
-        for (i = 0; i < s_snap_n[s] && s_ntri < RT_MAX_TRIS; i++) {
-            const float *t = s_snap[s][i];
-            float c[3], r[3], v[3], d2 = 0.0f;
-
-            for (k = 0; k < 3; k++) {
-                c[k] = (t[k] + t[3 + k] + t[6 + k]) / 3.0f;
-                r[k] = c[k] - view[21 + k];
-                d2 += r[k] * r[k];
-            }
-            if (d2 > 2500.0f * 2500.0f)
-                continue;
-            for (k = 0; k < 3; k++)
-                v[k] = view[12 + k * 3] * r[0] + view[13 + k * 3] * r[1] +
-                       view[14 + k * 3] * r[2];
-            /* On the screen now: the frame's own triangles stand there. */
-            if (v[2] > 1.0f) {
-                float px = cx + (v[0] / v[2]) * f;
-                float py = cy - (v[1] / v[2]) * f;
-
-                if (px > cx - hw * 1.02f && px < cx + hw * 1.02f &&
-                    py > cy - hh * 1.02f && py < cy + hh * 1.02f)
-                    continue;
-            }
-            (void)wscale;
-            for (k = 0; k < 9; k++)
-                s_tri[s_ntri][k] = t[k];
-            for (k = 0; k < 3; k++)
-                s_cen[s_ntri][k] = c[k];
-            s_ntri++;
-        }
-}
-
-void rt_add(const float P[3][3])
-{
-    int k;
-
-    if (s_ntri >= RT_MAX_TRIS)
-        return;
-    for (k = 0; k < 3; k++) {
-        s_tri[s_ntri][k] = P[0][k];
-        s_tri[s_ntri][3 + k] = P[1][k];
-        s_tri[s_ntri][6 + k] = P[2][k];
-        s_cen[s_ntri][k] = (P[0][k] + P[1][k] + P[2][k]) / 3.0f;
-    }
-    s_ntri++;
 }
 
 static void quick_select(uint32_t *idx, int n, int nth, int axis)
@@ -169,7 +134,6 @@ static void quick_select(uint32_t *idx, int n, int nth, int axis)
     }
 }
 
-/* Node `at` over idx[first .. first + n). */
 static void build(int at, int first, int n, int depth)
 {
     float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
@@ -177,7 +141,7 @@ static void build(int at, int first, int n, int depth)
     int i, k, axis, mid;
 
     for (i = first; i < first + n; i++) {
-        const float *t = s_tri[s_idx[i]];
+        const float *t = s_in[s_idx[i]];
 
         for (k = 0; k < 9; k++) {
             if (t[k] < lo[k % 3]) lo[k % 3] = t[k];
@@ -219,32 +183,86 @@ static void build(int at, int first, int n, int depth)
     }
 }
 
-int rt_build(const float **nodes, int *nnodes, const float **tris, int *ntris)
+/* The hierarchy over s_in[0 .. n) into nodes and tris. */
+static int build_tree(int n, float (*nodes)[8], float (*tris)[12])
 {
     int i, k;
 
-    *nnodes = *ntris = 0;
-    if (s_ntri <= 0)
+    if (n <= 0)
         return 0;
-    for (i = 0; i < s_ntri; i++)
+    for (i = 0; i < n; i++) {
         s_idx[i] = (uint32_t)i;
+        for (k = 0; k < 3; k++)
+            s_cen[i][k] = (s_in[i][k] + s_in[i][3 + k] + s_in[i][6 + k]) / 3.0f;
+    }
+    s_node = nodes;
     s_nnode = 1;
-    build(0, 0, s_ntri, 0);
-    for (i = 0; i < s_ntri; i++) {
-        const float *t = s_tri[s_idx[i]];
+    build(0, 0, n, 0);
+    for (i = 0; i < n; i++) {
+        const float *t = s_in[s_idx[i]];
 
         for (k = 0; k < 3; k++) {
-            s_out_tri[i][k] = t[k];
-            s_out_tri[i][4 + k] = t[3 + k] - t[k];
-            s_out_tri[i][8 + k] = t[6 + k] - t[k];
+            tris[i][k] = t[k];
+            tris[i][4 + k] = t[3 + k] - t[k];
+            tris[i][8 + k] = t[6 + k] - t[k];
         }
-        s_out_tri[i][3] = s_out_tri[i][7] = s_out_tri[i][11] = 0.0f;
+        tris[i][3] = tris[i][7] = tris[i][11] = 0.0f;
     }
-    *nodes = &s_node[0][0];
-    *nnodes = s_nnode;
-    *tris = &s_out_tri[0][0];
+    return s_nnode;
+}
+
+int rt_build_dyn(const float **nodes, int *nnodes, const float **tris, int *ntris)
+{
+    memcpy(s_in, s_tri, (size_t)s_ntri * sizeof s_tri[0]);
+    *nnodes = build_tree(s_ntri, s_dyn_node, s_dyn_tri);
     *ntris = s_ntri;
-    return 1;
+    *nodes = &s_dyn_node[0][0];
+    *tris = &s_dyn_tri[0][0];
+    return *nnodes > 0;
+}
+
+/* The kept triangles now off the screen, and the props' stand-ins: view
+ * is the camera (24 floats as the game keeps it), then the projection's
+ * focal length and the picture's centre and half size in Glide pixels. */
+int rt_build_static(const float *view, float f, float cx, float cy, float hw,
+                    float hh, const float **nodes, int *nnodes,
+                    const float **tris, int *ntris)
+{
+    int s, i, k, n = 0;
+
+    for (i = 0; i < s_nproxy && n < RT_STATIC_TRIS; i++)
+        memcpy(s_in[n++], s_proxy[i], sizeof s_proxy[i]);
+    for (s = 0; s < RT_SNAPS; s++)
+        for (i = 0; i < s_snap_n[s] && n < RT_STATIC_TRIS; i++) {
+            const float *t = s_snap[s][i];
+            float c[3], r[3], v[3], d2 = 0.0f;
+
+            for (k = 0; k < 3; k++) {
+                c[k] = (t[k] + t[3 + k] + t[6 + k]) / 3.0f;
+                r[k] = c[k] - view[21 + k];
+                d2 += r[k] * r[k];
+            }
+            if (d2 > 2500.0f * 2500.0f)
+                continue;
+            for (k = 0; k < 3; k++)
+                v[k] = view[12 + k * 3] * r[0] + view[13 + k * 3] * r[1] +
+                       view[14 + k * 3] * r[2];
+            /* On the screen now: the frame's own triangles stand there. */
+            if (v[2] > 1.0f) {
+                float px = cx + (v[0] / v[2]) * f;
+                float py = cy - (v[1] / v[2]) * f;
+
+                if (px > cx - hw * 1.02f && px < cx + hw * 1.02f &&
+                    py > cy - hh * 1.02f && py < cy + hh * 1.02f)
+                    continue;
+            }
+            memcpy(s_in[n++], t, 36);
+        }
+    *nnodes = build_tree(n, s_st_node, s_st_tri);
+    *ntris = n;
+    *nodes = &s_st_node[0][0];
+    *tris = &s_st_tri[0][0];
+    return *nnodes > 0;
 }
 
 /* ---- a check, for the log: the same tracing on the CPU ------------------ */
@@ -279,19 +297,17 @@ static int ray_tri(const float o[3], const float d[3], const float *t, float tma
     return h > 0.05f && h < tmax;
 }
 
-/* From up to 256 of the frame's triangles' middles, lifted a little, toward
- * the sun: how many are blocked, by every triangle in turn. */
 void rt_selftest(const float L[3], int *tested, int *blocked)
 {
-    int i, j, step = s_ntri > 256 ? s_ntri / 256 : 1;
+    int i, j, k, step = s_ntri > 256 ? s_ntri / 256 : 1;
 
     *tested = *blocked = 0;
     for (i = 0; i < s_ntri; i += step) {
         float o[3];
-        int k;
 
         for (k = 0; k < 3; k++)
-            o[k] = s_cen[i][k] + L[k] * 1.0f;
+            o[k] = (s_tri[i][k] + s_tri[i][3 + k] + s_tri[i][6 + k]) / 3.0f +
+                   L[k];
         o[1] += 0.5f;
         (*tested)++;
         for (j = 0; j < s_ntri; j++)
@@ -301,4 +317,3 @@ void rt_selftest(const float L[3], int *tested, int *blocked)
             }
     }
 }
-

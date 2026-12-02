@@ -221,7 +221,7 @@ void layer_quadn_s(SDL_GPUTexture *dst, SDL_GPULoadOp load,
 {
     SDL_GPUColorTargetInfo ct;
     SDL_GPUDepthStencilTargetInfo dt;
-    SDL_GPUTextureSamplerBinding bind[3];
+    SDL_GPUTextureSamplerBinding bind[4];
     unsigned k;
     SDL_GPURenderPass *pass;
     float vd[10][4];
@@ -246,12 +246,12 @@ void layer_quadn_s(SDL_GPUTexture *dst, SDL_GPULoadOp load,
         return;
     }
     SDL_BindGPUGraphicsPipeline(pass, pipe);
-    for (k = 0; k < nsrc && k < 3; k++) {
+    for (k = 0; k < nsrc && k < 4; k++) {
         bind[k].texture = src[k];
         bind[k].sampler = smp ? smp : point_sampler();
     }
     if (nsrc)
-        SDL_BindGPUFragmentSamplers(pass, 0, bind, nsrc < 3 ? nsrc : 3);
+        SDL_BindGPUFragmentSamplers(pass, 0, bind, nsrc < 4 ? nsrc : 4);
     if (g_quad_nstorage)
         SDL_BindGPUFragmentStorageBuffers(pass, 0, g_quad_storage,
                                           g_quad_nstorage);

@@ -169,17 +169,22 @@ void layer_quadn_s(SDL_GPUTexture *dst, SDL_GPULoadOp load,
 
 /* ---- the traced shadows' world: gpu_rt.c --------------------------------- */
 
-#define RT_MAX_TRIS 65536
+#define RT_DYN_TRIS          16384     /* the frame's own                  */
+#define RT_STATIC_TRIS       49152     /* the props' stand-ins, the kept   */
+#define RT_STATIC_NODE_BASE  (RT_DYN_TRIS * 2)
+#define RT_STATIC_TRI_BASE   RT_DYN_TRIS
 
 void rt_reset(void);
 void rt_add(const float P[3][3]);
+void rt_add_proxy(const float P[3][3]);
 void rt_keep(const float cam[3]);
 void rt_forget(void);
 int  rt_count(void);
-void rt_join_kept(const float *view, float f, float cx, float cy, float hw,
-                  float hh, float wscale);
-/* The hierarchy over the frame's triangles: 0 when there are none. */
-int  rt_build(const float **nodes, int *nnodes, const float **tris, int *ntris);
+int  rt_build_dyn(const float **nodes, int *nnodes, const float **tris,
+                  int *ntris);
+int  rt_build_static(const float *view, float f, float cx, float cy, float hw,
+                     float hh, const float **nodes, int *nnodes,
+                     const float **tris, int *ntris);
 void rt_selftest(const float L[3], int *tested, int *blocked);
 
 /* Storage buffers a post pass reads too (layer_quadn_s binds them, after

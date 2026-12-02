@@ -186,7 +186,9 @@ The cabinet's picture is 512x400. Keep `raster_height = 400` and `video_mode = a
   from its camera, plus the props as simple stand-ins and the ground just off the screen from the
   last two seconds, in a bounding volume hierarchy built each frame and traced on the GPU): one to
   a random point of the sun's disc, for soft shadows, and one to the sky, so tunnels, arches and
-  corners lose the sky they cannot see. Traced at the game's own resolution, half the pixels a
+  corners lose the sky they cannot see; and one more ray finds what
+  each pixel faces, which bounces back the light it shows on the screen (green under the palms,
+  warm off the sand, a sunlit wall lighting the one opposite). Traced at the game's own resolution, half the pixels a
   frame, settled over frames where the world agrees and smoothed within each surface. Only what
   the game draws (and has lately drawn) can cast a shadow. Cut-out textures (the game's own palms)
   cast none. Demanding at high render scales. GPU only.

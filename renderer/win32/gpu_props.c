@@ -435,12 +435,19 @@ int props_collect(const float cam[3], const float rows[9],
         return 0;
     }
     s_bare_frames = 0;
-    for (g = 0; g < PROP_DRAW_GROUPS; g++)
-        for (i = 0; i < s_nprop && n < max; i++) {
+    /* One pass over the props, each into its group's run of out (a count,
+     * then places). */
+    {
+        static uint8_t grp_of[PROP_MAX];
+        static float fade_of[PROP_MAX];
+        int start[PROP_DRAW_GROUPS], at[PROP_DRAW_GROUPS];
+
+        for (i = 0; i < s_nprop; i++) {
             const prop_t *e = &s_prop[i];
             float r[3], z, x, y, d, fade, fin, reach;
-            int grp = (int)e->b[1], kind = grp;
+            int grp = (int)e->b[1];
 
+            grp_of[i] = 0xff;
             if (grp >= PROP_KIND_COVER)
                 grp = PROP_COVER;
             else if (grp > PROP_VINES)
@@ -452,13 +459,11 @@ int props_collect(const float cam[3], const float rows[9],
             r[1] = e->a[1] - cam[1];
             r[2] = e->a[2] - cam[2];
             d = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
-            if (grp == PROP_PALMS && d >= PROP_NEAR)
-                grp = PROP_PALMS_FAR;
-            if (grp != g)
-                continue;
-            reach = k_kind[grp == PROP_PALMS_FAR ? PROP_PALMS : grp].reach;
+            reach = k_kind[grp].reach;
             if (d > reach)
                 continue;
+            if (grp == PROP_PALMS && d >= PROP_NEAR)
+                grp = PROP_PALMS_FAR;
             x = rows[0] * r[0] + rows[1] * r[1] + rows[2] * r[2];
             y = rows[3] * r[0] + rows[4] * r[1] + rows[5] * r[2];
             z = rows[6] * r[0] + rows[7] * r[1] + rows[8] * r[2];
@@ -475,11 +480,27 @@ int props_collect(const float cam[3], const float rows[9],
                 fade = 1.0f;
             if (fade <= 0.0f)
                 continue;
-            memcpy(out[n].a, e->a, sizeof e->a);
-            memcpy(out[n].b, e->b, sizeof e->b);
-            out[n].b[1] = (float)kind + 0.9f * fade;
-            n++;
-            counts[g]++;
+            grp_of[i] = (uint8_t)grp;
+            fade_of[i] = fade;
+            counts[grp]++;
         }
+        for (g = 0, n = 0; g < PROP_DRAW_GROUPS; g++) {
+            if (n + counts[g] > max)
+                counts[g] = max - n;
+            start[g] = at[g] = n;
+            n += counts[g];
+        }
+        for (i = 0; i < s_nprop; i++) {
+            int gg = grp_of[i];
+            const prop_t *e = &s_prop[i];
+
+            if (gg == 0xff || at[gg] >= start[gg] + counts[gg])
+                continue;
+            memcpy(out[at[gg]].a, e->a, sizeof e->a);
+            memcpy(out[at[gg]].b, e->b, sizeof e->b);
+            out[at[gg]].b[1] = (float)(int)e->b[1] + 0.9f * fade_of[i];
+            at[gg]++;
+        }
+    }
     return n;
 }

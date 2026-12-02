@@ -87,15 +87,17 @@ static SDL_GPUShader *s_crt_ps;
 static SDL_GPUShader *s_ao_ps, *s_depth_fx_ps, *s_shadow_ps, *s_shadow_apply_ps;
 static SDL_GPUGraphicsPipeline *s_shadow_pipe, *s_shadow_apply_pipe;
 static SDL_GPUTexture *s_shadow_tex, *s_shadow_hist, *s_shadow_filt;
-static SDL_GPUShader *s_shadow_filter_ps;
-static SDL_GPUGraphicsPipeline *s_shadow_filter_pipe;
+static SDL_GPUShader *s_svgf_ps;
+static SDL_GPUGraphicsPipeline *s_svgf_pipe;
+/* [graphics] traced_shadows: the light bounced, its last frames and its
+ * smoothed copy, at the mask's size. */
+static SDL_GPUTexture *s_gi_tex, *s_gi_hist, *s_gi_filt;
+static SDL_GPUShader *s_gi_ps;
+static SDL_GPUGraphicsPipeline *s_gi_pipe;
 static float s_shadow_cam[24];          /* the camera of the last mask      */
 static int s_shadow_have;
 /* Diagnostic: the shadow mask read back now and then, and how the water
  * is drawn, for the log. */
-static SDL_GPUTransferBuffer *s_mask_dl;
-static uint64_t s_mask_pending;
-static unsigned s_mask_w, s_mask_h;
 static int s_water_seen, s_water_zmask, s_water_zmode, s_water_bsrc, s_water_bdst;
 static SDL_GPUShader *s_sky_mask_ps, *s_sun_find_ps, *s_shafts_ps;
 static SDL_GPUGraphicsPipeline *s_ao_pipe, *s_depth_fx_pipe;
@@ -147,6 +149,10 @@ static void post_release(void)
     if (s_shadow_hist) SDL_ReleaseGPUTexture(device(), s_shadow_hist);
     if (s_shadow_filt) SDL_ReleaseGPUTexture(device(), s_shadow_filt);
     s_shadow_tex = s_shadow_hist = s_shadow_filt = NULL;
+    if (s_gi_tex) SDL_ReleaseGPUTexture(device(), s_gi_tex);
+    if (s_gi_hist) SDL_ReleaseGPUTexture(device(), s_gi_hist);
+    if (s_gi_filt) SDL_ReleaseGPUTexture(device(), s_gi_filt);
+    s_gi_tex = s_gi_hist = s_gi_filt = NULL;
     s_shadow_have = 0;
 }
 int s_layered;
@@ -634,6 +640,8 @@ static SDL_GPUGraphicsPipeline *fixed_pipeline(SDL_GPUShader *vs,
 /* A full-quad pass for the 2D layer: RGBA8, all four channels written
  * (`mask` 0 writes none), optionally a depth target written ALWAYS, and
  * optionally blending a premultiplied source over the destination. */
+SDL_GPUTextureFormat g_layer_format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+
 SDL_GPUGraphicsPipeline *layer_pipeline(SDL_GPUShader *ps, int depth,
                                                int over, int mask)
 {
@@ -641,7 +649,7 @@ SDL_GPUGraphicsPipeline *layer_pipeline(SDL_GPUShader *ps, int depth,
     SDL_GPUGraphicsPipelineCreateInfo ci;
     memset(&color, 0, sizeof color);
     memset(&ci, 0, sizeof ci);
-    color.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    color.format = g_layer_format;
     color.blend_state.enable_color_write_mask = true;
     color.blend_state.color_write_mask = mask ?
         SDL_GPU_COLORCOMPONENT_R | SDL_GPU_COLORCOMPONENT_G |
@@ -933,12 +941,20 @@ int vgl_gpu_preload(void)
      * world as two storage buffers. */
     s_shadow_ps = make_shader_sb(DXBC(shadow_ps), SDL_GPU_SHADERSTAGE_FRAGMENT,
                                  2, 2, 1);
+    /* The tracing and smoothing targets are half floats. */
+    g_layer_format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
     if (s_shadow_ps)
         s_shadow_pipe = layer_pipeline(s_shadow_ps, 0, 0, 1);
-    s_shadow_filter_ps = make_shader(DXBC(shadow_filter_ps),
-                                     SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
-    if (s_shadow_filter_ps)
-        s_shadow_filter_pipe = layer_pipeline(s_shadow_filter_ps, 0, 0, 1);
+    s_gi_ps = make_shader_sb(DXBC(gi_ps), SDL_GPU_SHADERSTAGE_FRAGMENT, 4, 2, 1);
+    if (s_gi_ps)
+        s_gi_pipe = layer_pipeline(s_gi_ps, 0, 0, 1);
+    s_svgf_ps = make_shader(DXBC(svgf_ps), SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1);
+    if (s_svgf_ps)
+        s_svgf_pipe = layer_pipeline(s_svgf_ps, 0, 0, 1);
+    g_layer_format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    if (!s_shadow_pipe)
+        vgl_log(0, "gpu: the traced shadows' pass could not be made (%s)",
+                SDL_GetError());
     s_shadow_apply_ps = make_shader(DXBC(shadow_apply_ps),
                                     SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
     if (s_shadow_apply_ps)
@@ -2686,7 +2702,7 @@ static void proxy_tri(const float a[3], const float b[3], const float c3[3])
     for (k = 0; k < 3; k++) {
         P[0][k] = a[k]; P[1][k] = b[k]; P[2][k] = c3[k];
     }
-    rt_add(P);
+    rt_add_proxy(P);
 }
 
 /* A point of the prop's own shape into the world: turned, sized, placed. */
@@ -3160,6 +3176,20 @@ static void gamma_apply(SDL_GPUTexture *pre)
 }
 
 /* A post-processing picture, made the first time it is needed. */
+/* A half-float target, for the traced light's accumulating. */
+static SDL_GPUTexture *post_tex16(SDL_GPUTexture **t, unsigned w, unsigned h)
+{
+    if (!*t && !s_lost) {
+        *t = make_texture(SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
+                          SDL_GPU_TEXTUREUSAGE_COLOR_TARGET |
+                          SDL_GPU_TEXTUREUSAGE_SAMPLER, w ? w : 1, h ? h : 1, 1);
+        if (!*t)
+            VGL_LOG_CAPPED(3, "gpu: cannot allocate a %ux%u half-float "
+                              "picture: %s", w, h, SDL_GetError());
+    }
+    return *t;
+}
+
 static SDL_GPUTexture *post_tex(SDL_GPUTexture **t, unsigned w, unsigned h)
 {
     if (!*t && !s_lost) {
@@ -3220,27 +3250,52 @@ static void put_f(ps_data_t *ps, int row, int col, float f)
 static SDL_GPUBuffer *s_rt_nodes, *s_rt_tris;
 static SDL_GPUTransferBuffer *s_rt_xfer;
 
+static unsigned s_rt_flags;             /* bit 0 the frame's, 1 the static */
+
 static int rt_upload(SDL_GPUCommandBuffer *cmd)
 {
-    static const Uint32 node_bytes = RT_MAX_TRIS * 2u * 32u;
-    static const Uint32 tri_bytes = RT_MAX_TRIS * 48u;
-    const float *nodes, *tris;
-    int nn, nt;
+    static const Uint32 node_bytes =
+        (RT_STATIC_NODE_BASE + RT_STATIC_TRIS * 2u) * 32u;
+    static const Uint32 tri_bytes = (RT_STATIC_TRI_BASE + RT_STATIC_TRIS) * 48u;
+    static unsigned since_static = 1000;
+    const float *dn = NULL, *dt = NULL, *sn = NULL, *st = NULL;
+    int dnn = 0, dnt = 0, snn = 0, snt = 0, do_static;
+    const float *c = cam_of_frame();
     uint8_t *map;
     SDL_GPUCopyPass *copy;
     SDL_GPUTransferBufferLocation from;
     SDL_GPUBufferRegion to;
+    LARGE_INTEGER t0, t1;
+    static double build_ms;
+    static unsigned build_n;
 
-    {
-        const float *c = cam_of_frame();
-
-        if (c)
-            rt_join_kept(c, water_focal(),
-                         (float)s_rx + (float)s_rw * 0.5f,
-                         (float)s_ry + (float)s_rh * 0.5f,
-                         (float)s_rw * 0.5f, (float)s_rh * 0.5f, s_w_scale);
+    QueryPerformanceCounter(&t0);
+    if (rt_build_dyn(&dn, &dnn, &dt, &dnt))
+        s_rt_flags |= 1u;
+    else
+        s_rt_flags &= ~1u;
+    /* The slow part, every tenth frame. */
+    do_static = c && ++since_static >= 10;
+    if (do_static) {
+        since_static = 0;
+        if (rt_build_static(c, water_focal(),
+                            (float)s_rx + (float)s_rw * 0.5f,
+                            (float)s_ry + (float)s_rh * 0.5f,
+                            (float)s_rw * 0.5f, (float)s_rh * 0.5f,
+                            &sn, &snn, &st, &snt))
+            s_rt_flags |= 2u;
+        else
+            s_rt_flags &= ~2u;
     }
-    if (!rt_build(&nodes, &nn, &tris, &nt))
+    QueryPerformanceCounter(&t1);
+    build_ms += elapsed_ms(t0, t1);
+    if (++build_n == 600) {
+        vgl_log(0, "rt: building the traced world took %.2f ms a frame (%d "
+                "of the frame's triangles now)", build_ms / 600.0, dnt);
+        build_ms = 0.0;
+        build_n = 0;
+    }
+    if (!s_rt_flags)
         return 0;
     if (!s_rt_nodes) {
         SDL_GPUBufferCreateInfo bi;
@@ -3266,8 +3321,15 @@ static int rt_upload(SDL_GPUCommandBuffer *cmd)
     map = (uint8_t *)SDL_MapGPUTransferBuffer(device(), s_rt_xfer, true);
     if (!map)
         return 0;
-    memcpy(map, nodes, (size_t)nn * 32u);
-    memcpy(map + node_bytes, tris, (size_t)nt * 48u);
+    if (dnn)
+        memcpy(map, dn, (size_t)dnn * 32u);
+    if (dnt)
+        memcpy(map + node_bytes, dt, (size_t)dnt * 48u);
+    if (snn)
+        memcpy(map + (size_t)RT_STATIC_NODE_BASE * 32u, sn, (size_t)snn * 32u);
+    if (snt)
+        memcpy(map + node_bytes + (size_t)RT_STATIC_TRI_BASE * 48u, st,
+               (size_t)snt * 48u);
     SDL_UnmapGPUTransferBuffer(device(), s_rt_xfer);
     end_pass();
     copy = SDL_BeginGPUCopyPass(cmd);
@@ -3278,14 +3340,24 @@ static int rt_upload(SDL_GPUCommandBuffer *cmd)
     memset(&from, 0, sizeof from);
     memset(&to, 0, sizeof to);
     from.transfer_buffer = s_rt_xfer;
-    from.offset = 0;
-    to.buffer = s_rt_nodes;
-    to.size = (Uint32)nn * 32u;
-    SDL_UploadToGPUBuffer(copy, &from, &to, true);
-    from.offset = node_bytes;
-    to.buffer = s_rt_tris;
-    to.size = (Uint32)nt * 48u;
-    SDL_UploadToGPUBuffer(copy, &from, &to, true);
+    if (dnn) {
+        from.offset = 0;
+        to.buffer = s_rt_nodes; to.offset = 0; to.size = (Uint32)dnn * 32u;
+        SDL_UploadToGPUBuffer(copy, &from, &to, false);
+        from.offset = node_bytes;
+        to.buffer = s_rt_tris; to.offset = 0; to.size = (Uint32)dnt * 48u;
+        SDL_UploadToGPUBuffer(copy, &from, &to, false);
+    }
+    if (snn) {
+        from.offset = (Uint32)RT_STATIC_NODE_BASE * 32u;
+        to.buffer = s_rt_nodes; to.offset = from.offset;
+        to.size = (Uint32)snn * 32u;
+        SDL_UploadToGPUBuffer(copy, &from, &to, false);
+        from.offset = node_bytes + (Uint32)RT_STATIC_TRI_BASE * 48u;
+        to.buffer = s_rt_tris; to.offset = (Uint32)RT_STATIC_TRI_BASE * 48u;
+        to.size = (Uint32)snt * 48u;
+        SDL_UploadToGPUBuffer(copy, &from, &to, false);
+    }
     SDL_EndGPUCopyPass(copy);
     return 1;
 }
@@ -3308,7 +3380,7 @@ static int post_scene(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *pre,
     float speed = vgl_cfg.speed_blur && s_speed_blur_pipe ? speed_amount() : 0.0f;
     int blur = speed > 0.0f;
     int shadow = vgl_cfg.rt && s_shadow_pipe && s_shadow_apply_pipe &&
-                 s_shadow_filter_pipe &&
+                 s_svgf_pipe && s_gi_pipe &&
                  s_cam_src && rt_upload(cmd);
     /* The shadows are traced at the raster's own size, one ray a game
      * pixel, and laid over the scene smoothly. */
@@ -3335,9 +3407,12 @@ static int post_scene(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *pre,
     if (ok && shafts)
         ok = post_tex(&s_sun_tex, 1, 1) != NULL;
     if (ok && shadow)
-        ok = post_tex(&s_shadow_tex, sw, sh) != NULL &&
-             post_tex(&s_shadow_hist, sw, sh) != NULL &&
-             post_tex(&s_shadow_filt, sw, sh) != NULL;
+        ok = post_tex16(&s_shadow_tex, sw, sh) != NULL &&
+             post_tex16(&s_shadow_hist, sw, sh) != NULL &&
+             post_tex16(&s_shadow_filt, sw, sh) != NULL &&
+             post_tex16(&s_gi_tex, sw, sh) != NULL &&
+             post_tex16(&s_gi_hist, sw, sh) != NULL &&
+             post_tex16(&s_gi_filt, sw, sh) != NULL;
     if (!ok)
         return 0;
     blit(cmd, s_color[0], ox, oy, rw, rh, s_post[0], 0, 0, rw, rh,
@@ -3365,6 +3440,7 @@ static int post_scene(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *pre,
         memcpy(&ps.u[5][0], L, 12);
         ps.u[6][0] = (unsigned)s_scale;
         ps.u[6][1] = (unsigned)s_frame_index;
+        ps.u[6][3] = s_rt_flags;
         /* The last mask, if it is of this course and the camera has not
          * jumped (a cut, a restart). */
         {
@@ -3394,11 +3470,42 @@ static int post_scene(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *pre,
         g_quad_nstorage = 2;
         layer_quadn(s_shadow_tex, SDL_GPU_LOADOP_DONT_CARE, NULL, s_shadow_pipe,
                     src, 2, &ps, NULL);
+        /* The light bounced: the same uniforms; its last frames, the
+         * depth, the scene and this frame's shadow_ps. */
+        {
+            SDL_GPUTexture *t = s_gi_tex;
+            SDL_GPUTexture *gsrc[4];
+
+            s_gi_tex = s_gi_hist;
+            s_gi_hist = t;
+            gsrc[0] = s_gi_hist;
+            gsrc[1] = s_depth;
+            gsrc[2] = cur;
+            gsrc[3] = s_shadow_tex;
+            layer_quadn(s_gi_tex, SDL_GPU_LOADOP_DONT_CARE, NULL, s_gi_pipe,
+                        gsrc, 4, &ps, NULL);
+        }
         g_quad_nstorage = 0;
-        memset(&ps, 0, sizeof ps);
-        ps.u[0][0] = sw; ps.u[0][1] = sh;
-        layer_quadn(s_shadow_filt, SDL_GPU_LOADOP_DONT_CARE, NULL,
-                    s_shadow_filter_pipe, &s_shadow_tex, 1, &ps, NULL);
+        /* Smoothed, three widening steps, into s_shadow_filt. */
+        {
+            static const unsigned k_step[3] = { 1, 2, 4 };
+            SDL_GPUTexture *out[3] = { s_shadow_filt, s_gi_filt, s_shadow_filt };
+            SDL_GPUTexture *in = s_gi_filt;
+            int k2;
+
+            for (k2 = 0; k2 < 3; k2++) {
+                memset(&ps, 0, sizeof ps);
+                ps.u[0][0] = sw; ps.u[0][1] = sh;
+                ps.u[0][2] = k_step[k2];
+                ps.u[0][3] = k2 == 0;
+                src[0] = in;
+                src[1] = s_gi_tex;
+                src[2] = s_shadow_tex;
+                layer_quadn(out[k2], SDL_GPU_LOADOP_DONT_CARE, NULL,
+                            s_svgf_pipe, src, 3, &ps, NULL);
+                in = out[k2];
+            }
+        }
         memset(&ps, 0, sizeof ps);
         ps.u[0][0] = (unsigned)rw; ps.u[0][1] = (unsigned)rh;
         ps.u[0][2] = sw; ps.u[0][3] = sh;
@@ -3409,33 +3516,6 @@ static int post_scene(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *pre,
         layer_quadn(dst, SDL_GPU_LOADOP_DONT_CARE, NULL, s_shadow_apply_pipe,
                     src, 2, &ps, NULL);
         cur = dst;
-        if (s_frame_index % 600 == 300 && !s_mask_pending) {
-            SDL_GPUTransferBufferCreateInfo ti;
-            SDL_GPUTextureRegion from;
-            SDL_GPUTextureTransferInfo to;
-            SDL_GPUCopyPass *copy;
-
-            if (!s_mask_dl || s_mask_w != sw || s_mask_h != sh) {
-                if (s_mask_dl)
-                    SDL_ReleaseGPUTransferBuffer(device(), s_mask_dl);
-                memset(&ti, 0, sizeof ti);
-                ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
-                ti.size = sw * sh * 4u;
-                s_mask_dl = SDL_CreateGPUTransferBuffer(device(), &ti);
-                s_mask_w = sw; s_mask_h = sh;
-            }
-            if (s_mask_dl && (copy = SDL_BeginGPUCopyPass(cmd)) != NULL) {
-                memset(&from, 0, sizeof from);
-                from.texture = s_shadow_tex;
-                from.w = sw; from.h = sh; from.d = 1;
-                memset(&to, 0, sizeof to);
-                to.transfer_buffer = s_mask_dl;
-                to.pixels_per_row = sw; to.rows_per_layer = sh;
-                SDL_DownloadFromGPUTexture(copy, &from, &to);
-                SDL_EndGPUCopyPass(copy);
-                s_mask_pending = s_frame_index;
-            }
-        }
     }
     if (aa) {
         SDL_GPUTexture *dst = NEXT();
@@ -3816,52 +3896,13 @@ void vgl_gpu_swap(int interval)
     dump_display();
     if (s_present) present_frame();
     else submit();
-    if (s_mask_pending && s_frame_index >= s_mask_pending + 12 && s_mask_dl) {
-        const uint8_t *m = (const uint8_t *)SDL_MapGPUTransferBuffer(device(),
-                                                                    s_mask_dl,
-                                                                    false);
-        if (m) {
-            unsigned n = s_mask_w * s_mask_h, k, dark = 0, half = 0, mn = 255;
-
-            for (k = 0; k < n; k++) {
-                unsigned r = m[k * 4];
-
-                if (r < 250) dark++;
-                if (r < 128) half++;
-                if (r < mn) mn = r;
-            }
-            SDL_UnmapGPUTransferBuffer(device(), s_mask_dl);
-            vgl_log(0, "rt: the GPU's shadow mask: %u of %u pixels shadowed "
-                    "(%u more than half), darkest %u/255; water drawn %s "
-                    "(depth writes %d, depth mode %d, blend %d/%d)", dark, n,
-                    half, mn, s_water_seen ? "yes" : "no", s_water_zmask,
-                    s_water_zmode, s_water_bsrc, s_water_bdst);
-        }
-        s_mask_pending = 0;
-    }
     if (vgl_cfg.rt && s_frame_index % 600 == 0) {
-        const float *nn, *tt;
-        int an = 0, at = 0;
-
         float L[3];
-        int tested = 0, blocked = 0;
 
-        rt_build(&nn, &an, &tt, &at);
         sun_world(L);
-        rt_selftest(L, &tested, &blocked);
-        vgl_log(0, "rt: sun %.2f %.2f %.2f (seen %d, frame %llu now %llu); of "
-                "%d ground points %d are in shadow on the CPU; camera %.1f "
-                "%.1f %.1f", L[0], L[1], L[2], s_sun_seen,
-                (unsigned long long)s_sun_frame,
-                (unsigned long long)s_frame_index, tested, blocked,
-                s_cam_src ? s_cam_src[21] : 0.0f,
-                s_cam_src ? s_cam_src[22] : 0.0f,
-                s_cam_src ? s_cam_src[23] : 0.0f);
-        vgl_log(0, "rt: %d triangles, %d nodes this frame; shadow pass %s; "
-                "colour combine func %d factor %d local %d other %d, blend "
-                "%d/%d, itrgb %d", at, an, s_shadow_pipe ? "ready" : "MISSING",
-                vgl.cc.func, vgl.cc.factor, vgl.cc.local, vgl.cc.other,
-                vgl.blend_rgb_src, vgl.blend_rgb_dst, vgl.itrgb_lighting);
+        vgl_log(0, "rt: sun %.2f %.2f %.2f; %d of the frame's triangles; "
+                "shadow pass %s", L[0], L[1], L[2], rt_count(),
+                s_shadow_pipe ? "ready" : "MISSING");
     }
     {
         const float *c = cam_of_frame();
