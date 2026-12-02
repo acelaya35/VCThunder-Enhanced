@@ -1,4 +1,7 @@
-# VCThunder
+# VCThunder Enhanced
+
+*A fork of [mourix/VCThunder](https://github.com/mourix/VCThunder) that adds modern graphics to Hydro Thunder's GPU renderer: path-traced lighting, clear water, 3D jungle props, glowing lights, and an in-game menu to tune them. Everything below the [Enhancements](#enhancements) section is the upstream project's, and still applies.*
+
 
 **VCThunder** is a Midway Quicksilver II Windows host for **Hydro Thunder** (1999) and **Offroad Thunder** (2000), and Midway Graphite host for **Arctic Thunder** (2001) and **Ultimate Arctic Thunder** (2004).
 
@@ -7,6 +10,37 @@ the Phar Lap ETS kernel becomes real Win32, the Glide 2.53 boundary becomes our 
 
 This project was originally a personal challenge to see how far Claude Opus 5 could be leveraged to vibe code an application like this, and succeeded far beyond expectations. 
 At this point there is a few hundred man hours into this project alongside a handful of testers. The result is these games being playable on a level never seen before.
+
+## Enhancements
+
+Everything here is **Hydro Thunder only** and needs the **GPU renderer**. Each one is off by default and is switched on in the launcher's graphics page (sliders under **Advanced**), in `vcthunder.ini`'s `[graphics]`, or live with the **F11** menu. [`docs/configuration.md`](docs/configuration.md) covers every key.
+
+| Feature | Setting | What it does |
+|---|---|---|
+| **Path Tracing** | `traced_shadows` | The game's painted-on shading is replaced with traced light: soft sun shadows from the course, the boats and the props, sky light that tunnels, arches and overhangs block, and light bounced off nearby surfaces. A temporal denoiser (SVGF) keeps it steady. Cut-out textures, like the game's own palms, cast no square shadows. |
+| **Enhanced Water** | `water_effects` | The rivers become clear water over a sand-and-boulder riverbed, with caustics, long swells that reflect the sky and the sun, and Fresnel reflections. It's placed in the world from the game's camera, so nothing seams or slides. Waterfalls get falling streaks and foam. Sliders: `water_red`, `water_green`, `water_blue`, and `water_opacity` (lower is more transparent). |
+| **Props** | `prop_density` | 3D palm trees and bushes on the grass, ferns, broad-leaved plants and grass tufts as ground cover, boulders on the sand, and six kinds of twisting vine on the rock faces, all moving in a gusting wind. They're drawn out to 7500 units, fade in, cast shadows, and stay fixed to the ground. Palm trunks use the game's own bark texture. Each group (trees, ground cover, boulders, vines) has its own scale and size-variation slider. |
+| **Glowing lights** | `glowing_lights` | Boost flames and pickups, ramps, turn signs, checkpoint buoys, and lava geysers and wall cracks glow, and light up what's around them (up to 16 lights a frame). |
+| **Material classes** | — | Each of Hydro's track textures is sorted into water, waterfall, grass, sand, rock or emissive, so the effects above know what they're drawing on. **F10** tints the picture by class, to check it. |
+
+These sit alongside the GPU renderer's other effects: anti-aliasing, bloom, colour grading, ambient occlusion, sun shafts, material lighting, the CRT look, anisotropic filtering and a longer fog distance.
+
+### In-game keys
+
+| Key | Action |
+|---|---|
+| **F11** | Opens the enhancements menu over the picture. **Up/Down** choose a row, **Left/Right** change it, and each change shows at once. **Save to vcthunder.ini** writes the values; **Undo** puts back the saved ones. **F11** or **Escape** closes it. The game sees no keys while it's open. |
+| **F12** | Turns every enhancement off, to compare with the game as it was; press again to turn them back on. The render scale, aspect and widescreen stay. |
+| **F10** | Tints each surface by its material class. |
+| **F9** | Pauses on the current picture, for screenshots. |
+
+### Game files
+
+The enhancements read what they need, such as the palm bark and the lights' textures, from your own copy of the game at run time. **No game data, CHDs or files pulled from CHDs are included in this repository**, and none may be committed: you must provide your own legally acquired copies.
+
+### Getting the enhanced build
+
+The download link below is upstream's, and its releases don't have these features. Build this fork from source (see [Building from source](#building-from-source)), or use a release from [this fork's releases page](https://github.com/acelaya35/VCThunder-Enhanced/releases) if one has been published.
 
 ## Getting started
 
