@@ -13,14 +13,15 @@ At this point there is a few hundred man hours into this project alongside a han
 
 ## Enhancements
 
-Everything here is **Hydro Thunder only** and needs the **GPU renderer**. Each one is off by default and is switched on in the launcher's graphics page (sliders under **Advanced**), in `vcthunder.ini`'s `[graphics]`, or live with the **F11** menu. [`docs/configuration.md`](docs/configuration.md) covers every key.
+Everything here is **Hydro Thunder only** and needs the **GPU renderer**. They're all on by default except Path Tracing, which is demanding, and are changed in the launcher's graphics page (sliders under **Advanced**), in `vcthunder.ini`'s `[graphics]`, or live with the **F11** menu. [`docs/configuration.md`](docs/configuration.md) covers every key.
 
 | Feature | Setting | What it does |
 |---|---|---|
 | **Path Tracing** | `traced_shadows` | The game's painted-on shading is replaced with traced light: soft sun shadows from the course, the boats and the props, sky light that tunnels, arches and overhangs block, and light bounced off nearby surfaces. A temporal denoiser (SVGF) keeps it steady. Cut-out textures, like the game's own palms, cast no square shadows. |
 | **Enhanced Water** | `water_effects` | The rivers become clear water over a sand-and-boulder riverbed, with caustics, long swells that reflect the sky and the sun, and Fresnel reflections. It's placed in the world from the game's camera, so nothing seams or slides. Waterfalls get falling streaks and foam. Sliders: `water_red`, `water_green`, `water_blue`, and `water_opacity` (lower is more transparent). |
-| **Props** | `prop_density` | 3D palm trees and bushes on the grass, ferns, broad-leaved plants and grass tufts as ground cover, boulders on the sand, and six kinds of twisting vine on the rock faces, all moving in a gusting wind. They're drawn out to 7500 units, fade in, cast shadows, and stay fixed to the ground. Palm trunks use the game's own bark texture. Each group (trees, ground cover, boulders, vines) has its own scale and size-variation slider. |
+| **Props** | `prop_density` | 3D palm trees and bushes on the grass, ferns, broad-leaved plants and grass tufts as ground cover, boulders on the sand, and six kinds of twisting vine on the rock faces, all moving in a gusting wind. They're drawn out to 7500 units, fade in, cast shadows, and stay fixed to the ground. Palm trunks wear a bark texture the shader generates. Each group (trees, ground cover, boulders, vines) has its own scale and size-variation slider. |
 | **Glowing lights** | `glowing_lights` | Boost flames and pickups, ramps, turn signs, checkpoint buoys, and lava geysers and wall cracks glow, and light up what's around them (up to 16 lights a frame). |
+| **Your own props and shaders** | `props\`, `shaders\` | Any `.obj` model with a `.png` texture grows on the ground, courses and textures its `prop.txt` names ([`docs/props.md`](docs/props.md)). Any built-in shader can be replaced by your own `.hlsl` or `.cso` ([`docs/shaders.md`](docs/shaders.md)). |
 | **Material classes** | — | Each of Hydro's track textures is sorted into water, waterfall, grass, sand, rock or emissive, so the effects above know what they're drawing on. **F10** tints the picture by class, to check it. |
 
 These sit alongside the GPU renderer's other effects: anti-aliasing, bloom, colour grading, ambient occlusion, sun shafts, material lighting, the CRT look, anisotropic filtering and a longer fog distance.
@@ -36,7 +37,7 @@ These sit alongside the GPU renderer's other effects: anti-aliasing, bloom, colo
 
 ### Game files
 
-The enhancements read what they need, such as the palm bark and the lights' textures, from your own copy of the game at run time. **No game data, CHDs or files pulled from CHDs are included in this repository**, and none may be committed: you must provide your own legally acquired copies.
+The enhancements read what they need, such as the lights' textures, from your own copy of the game at run time. **No game data, CHDs or files pulled from CHDs are included in this repository**, and none may be committed: you must provide your own legally acquired copies.
 
 ### Getting the enhanced build
 
