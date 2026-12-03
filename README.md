@@ -13,7 +13,7 @@ At this point there is a few hundred man hours into this project alongside a han
 
 ## Enhancements
 
-Everything here is **Hydro Thunder only**, and the graphics need the **GPU renderer**. They're all on by default except Path Tracing, which is demanding, and the bonus boats and tracks, which keep the arcade's selection until you set them to Always, and are changed in the launcher's graphics page (sliders under **Advanced**), in `vcthunder.ini`'s `[graphics]`, or live with the **F11** menu. [`docs/configuration.md`](docs/configuration.md) covers every key.
+Everything here is **Hydro Thunder only**, and the graphics need the **GPU renderer**. They're all on by default except Path Tracing, which is demanding, and are changed in the launcher's graphics page (sliders under **Advanced**), in `vcthunder.ini`'s `[graphics]`, or live with the **F11** menu. [`docs/configuration.md`](docs/configuration.md) covers every key.
 
 | Feature | Setting | What it does |
 |---|---|---|
@@ -23,7 +23,7 @@ Everything here is **Hydro Thunder only**, and the graphics need the **GPU rende
 | **Glowing lights** | `glowing_lights` | Boost flames and pickups, ramps, turn signs, checkpoint buoys, and lava geysers and wall cracks glow, and light up what's around them (up to 16 lights a frame). |
 | **Your own props and shaders** | `props\`, `shaders\` | Any `.obj` model with a `.png` texture grows on the ground, courses and textures its `prop.txt` names ([`docs/props.md`](docs/props.md)). Any built-in shader can be replaced by your own `.hlsl` or `.cso` ([`docs/shaders.md`](docs/shaders.md)). |
 | **Bonus boats** | `bonus_boats` | The four secret boats join the boat select without their codes, as a row along its foot, as on the PC and Dreamcast releases. The wheel, keys and D-pad go round all 13 boats. |
-| **Bonus tracks** | `bonus_tracks` | **Catacomb** and **Castle Von Dandy**, the console releases' extra tracks, race in the arcade game, from your own copy of the **PC release's `Hydro.fsd`** (import it like a CHD, below). They join the track select with Hydro Speedway as a BONUS row, with their own pictures, music, loading banners and high-score tables. |
+| **Bonus tracks** | `bonus_tracks` | **Catacomb** and **Castle Von Dandy**, the console releases' extra tracks, race in the arcade game, from your own copy of the **PC release's `Hydro.fsd`** (import it like a CHD, below; without it the track select is the arcade's). They join the track select with Hydro Speedway as a BONUS row, with their own pictures, music, loading banners and high-score tables. |
 | **Material classes** | — | Each of Hydro's track textures is sorted into water, waterfall, grass, sand, rock or emissive, so the effects above know what they're drawing on. **F10** tints the picture by class, to check it. |
 
 These sit alongside the GPU renderer's other effects: anti-aliasing, bloom, colour grading, ambient occlusion, sun shafts, material lighting, the CRT look, anisotropic filtering and a longer fog distance.
