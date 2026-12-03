@@ -9,8 +9,8 @@
  * one for the castle: 12, "LOOP3", whose objects are named HMT... as the
  * PC's are. Catacomb, whose objects are named with D, takes 9, the test
  * track nobody races: its name, its group, its world (HDTXTR1TRH0), its
- * loading picture and its letter, which names its water and sky. Its
- * sound bank, which the test track has none of, is the Nile's for now.
+ * loading picture and its letter, which names its water and sky, and
+ * the sounds and music the PC release gives it.
  *
  * The track select's items each hold a track and, for one of them, a
  * secret one (Lake Powell's Hydro Speedway), which the game's own
@@ -63,14 +63,10 @@
 #define FN_LOAD_GROUP   0x001524F8u     /* _obsys_LoadGroup(group, flags)    */
 #define FN_OBSYS_LOAD   0x00152128u     /* _obsys_Load(name)                 */
 #define HS_PLATES       0x005BC580u     /* the high scores' track plates     */
-#define SITE_TRIPWIRE   0x00184101u     /* the one call of _tripwire_Process */
-#define FN_TRIPWIRE     0x00174350u
-#define CUR_TRACK       0x00639A00u     /* _Tracks_nCurrentTrack             */
 
 #define T_SPEEDWAY 11
 #define T_CATACOMB 9
 #define T_CASTLE   12
-#define T_NILE     5
 
 /* The items that carry the new tracks as their secret ones: Greek Isles
  * and Arctic Circle, which have none, and are open from the start. */
@@ -86,7 +82,6 @@
 
 typedef int (__cdecl *set_selection_fn)(int);
 typedef int (__cdecl *load_group_fn)(void *, int);
-typedef void (__cdecl *tripwire_fn)(void *, int, int);
 typedef void *(__cdecl *obsys_load_fn)(const char *);
 
 static int s_slot = -1, s_cand = -1, s_active, s_nslots, s_patched;
@@ -140,7 +135,6 @@ static void put32(uint32_t a, uint32_t v) { poke(a, &v, 4); }
 static void put16(uint32_t a, uint16_t v) { poke(a, &v, 2); }
 
 static int hook_hiscore(void);
-static void hook_tripwire(void);
 
 static int patch_table(void)
 {
@@ -170,10 +164,23 @@ static int patch_table(void)
         if (peek(info(T_CASTLE) + 0x1c, t, sizeof t))
             poke(info(T_CATACOMB) + 0x1c, t, sizeof t);
     }
-    /* The Nile's sound bank for Catacomb, which the test track had none. */
-    put32(TRACK_BANKS + T_CATACOMB * TRACK_BANKS_STRIDE,
-          peek_u32(TRACK_BANKS + T_NILE * TRACK_BANKS_STRIDE));
-    hook_tripwire();
+    /* Catacomb's sounds and music as the PC release has them: the circuit
+     * tracks' row (bank 26, Thunder Park's and Hydro Speedway's) with its
+     * music at 0.9. The PC plays its own sound 352 there, which it maps to
+     * the very file it plays for the circuits' 473, so 473 is the same
+     * music from the arcade's bank. */
+    {
+        uint8_t row[TRACK_BANKS_STRIDE];
+        float vol = 0.9f, f43 = 0.125f;
+
+        if (peek(TRACK_BANKS + T_SPEEDWAY * TRACK_BANKS_STRIDE, row,
+                 sizeof row)) {
+            memcpy(row + 4 * 4, &vol, 4);
+            memcpy(row + 43 * 4, &f43, 4);
+            poke(TRACK_BANKS + T_CATACOMB * TRACK_BANKS_STRIDE, row,
+                 sizeof row);
+        }
+    }
     if (!hook_hiscore())
         LOGW("bonus_tracks: the high scores' load is not where expected");
     LOGI("bonus_tracks: Catacomb is track %d, Castle Von Dandy %d",
@@ -215,42 +222,6 @@ static int hook_hiscore(void)
     if ((uint32_t)((int32_t)SITE_HS_GROUP + 5 + rel) != FN_LOAD_GROUP)
         return 0;
     return patch_call(SITE_HS_GROUP, (void *)hs_load_group);
-}
-
-/* ---- the bonus tracks' tripwires, logged ---------------------------------- */
-
-/* Which tripwires (checkpoints 1..5, the finish 6, sky, sound...) a bonus
- * track's world fires, each once a race, so a track whose checkpoints do
- * not count says which it has. */
-static void __cdecl tripwire_seen(void *obj, int id, int flag)
-{
-    static int track = -1;
-    static uint8_t seen[256];
-    int t = (int)peek_u32(CUR_TRACK);
-
-    if (t == T_CATACOMB || t == T_CASTLE) {
-        if (t != track) {
-            memset(seen, 0, sizeof seen);
-            track = t;
-        }
-        if (id >= 0 && id < 256 && !seen[id]) {
-            seen[id] = 1;
-            LOGI("bonus_tracks: track %d fires tripwire %d", t, id);
-        }
-    }
-    ((tripwire_fn)(uintptr_t)FN_TRIPWIRE)(obj, id, flag);
-}
-
-static void hook_tripwire(void)
-{
-    uint8_t b[5];
-    int32_t rel;
-
-    if (!peek(SITE_TRIPWIRE, b, 5) || b[0] != 0xE8)
-        return;
-    memcpy(&rel, b + 1, 4);
-    if ((uint32_t)((int32_t)SITE_TRIPWIRE + 5 + rel) == FN_TRIPWIRE)
-        patch_call(SITE_TRIPWIRE, (void *)tripwire_seen);
 }
 
 /* ---- the columns: each item its own track -------------------------------- */
