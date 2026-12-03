@@ -23,9 +23,18 @@
  *
  * The files are found at startup, but decoded the first time the game
  * opens HT.R2, from the very file the game opened.
+ *
+ * [graphics] bonus_tracks = always adds the console tracks the same way:
+ * from the HT.R2 inside the player's own PC Hydro.fsd (pc_fsd.c), every
+ * object of Catacomb (track letter D) and Castle Von Dandy (M), and the
+ * shared ones only the PC has, are appended whole (an object names what
+ * it refers to, so it needs no fixing) and given directory entries: the
+ * PC's own entry, at its new offset, over the arcade's of the same name or
+ * after its last.
  */
 #include "vcthunder.h"
 #include "asset_codec.h"
+#include "pc_fsd.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -50,6 +59,9 @@ static CRITICAL_SECTION s_cs;
 static const char  *s_r2_name;          /* HT.R2 or GD3.R2                  */
 static int          s_ready;            /* install ran                      */
 static int          s_built;            /* overlays made (or tried)         */
+static int          s_pc;               /* bonus_tracks: merge the PC's     */
+static unsigned     s_npc;              /* entries the PC's added           */
+static int          s_pc_done;          /* the PC's objects are in place    */
 static tm_png_t    *s_png;
 static unsigned     s_npng, s_cap;
 static tm_overlay_t *s_ov;
@@ -96,6 +108,42 @@ void tex_mods_install(void)
         s_r2_name = "HT.R2";
     else if (!strcmp(G->id, "offroad"))
         s_r2_name = "GD3.R2";
+    if (s_r2_name && !strcmp(G->id, "hydro") &&
+        !_stricmp(g_cfg.bonus_tracks, "always")) {
+        char fsd[MAX_PATH + 32];
+
+        /* [paths] pc_hydro_fsd, or where the launcher's import puts it. */
+        if (g_cfg.pc_hydro_fsd[0])
+            snprintf(fsd, sizeof fsd, "%s", g_cfg.pc_hydro_fsd);
+        else {
+            /* In the game the data folder is the title's own (data\hydro);
+             * the import put it beside that, in data\hydro_pc. */
+            char top[MAX_PATH];
+            char *slash;
+            size_t n;
+
+            snprintf(top, sizeof top, "%s", g_cfg.data_dir);
+            n = strlen(top);
+            while (n && (top[n - 1] == '\\' || top[n - 1] == '/'))
+                top[--n] = 0;
+            slash = strrchr(top, '\\');
+            if (!slash)
+                slash = strrchr(top, '/');
+            if (!_stricmp(slash ? slash + 1 : top, G->id)) {
+                if (slash)
+                    *slash = 0;
+                else
+                    snprintf(top, sizeof top, ".");
+            }
+            snprintf(fsd, sizeof fsd, "%s\\hydro_pc\\Hydro.fsd", top);
+        }
+        if (pc_fsd_open(fsd))
+            s_pc = 1;
+        else
+            LOGW("bonus_tracks: no PC Hydro Thunder at %s: import your "
+                 "Hydro.fsd in the launcher (or drop it on VCThunder.exe); "
+                 "no bonus tracks", fsd);
+    }
     if (!s_r2_name || (!g_cfg.mod_textures && !g_cfg.mod_models))
         return;
     if (snprintf(root, sizeof root, "%s\\%s", g_cfg.mods_dir, G->id) >=
@@ -673,6 +721,196 @@ out:
     return ok;
 }
 
+/* ---- the PC release's console tracks (bonus_tracks) -------------------- */
+#define PC_R2 "H:\\ART\\HT.R2"
+
+/* What comes from the PC: Catacomb's and Castle Von Dandy's own objects,
+ * and the shared ones the arcade lacks (not its two stand-in tracks, E and
+ * F, copies of arcade ones). */
+static int pc_wanted(const char *name, int in_arcade)
+{
+    if (strlen(name) < 2)
+        return 0;
+    if (name[1] == 'D' || name[1] == 'M')
+        return 1;
+    return !in_arcade && name[1] != 'E' && name[1] != 'F';
+}
+
+static int arcade_index(const char *name)
+{
+    uint32_t i;
+
+    for (i = 0; i < s_count; i++) {
+        r2_entry_t e;
+        r2_entry(s_dir + (size_t)i * R2_DIRENT_SIZE, &e);
+        if (!strcmp(e.name, name))
+            return (int)i;
+    }
+    return -1;
+}
+
+/* The PC's loading banners (B?W....LS1.) are 640 x 132; the arcade draws
+ * its own, 512 x 110, at a fixed size, so the PC's come out larger and
+ * cut off. Each is resampled to the arcade's size, its 16-bit 1555
+ * pixels averaged over the area each new one covers. The object: a word of
+ * flags and size, the format (2), width, height, a word, the texels. */
+#define LS_HEAD 20u
+static int fit_banner(const char *name, uint8_t **img, size_t *n,
+                      uint32_t *size)
+{
+    const uint32_t sw = 640, sh = 132, dw = 512, dh = 110;
+    uint32_t w[5], x, y, nw;
+    const uint8_t *src;
+    uint8_t *out;
+    size_t obj_old = LS_HEAD + (size_t)sw * sh * 2, obj_new, tail;
+
+    if (strlen(name) != 11 || name[0] != 'B' || name[2] != 'W' ||
+        strncmp(name + 7, "LS1", 3) || *n < obj_old)
+        return 1;
+    memcpy(w, *img, sizeof w);
+    if (w[1] != 2 || w[2] != sw || w[3] != sh)
+        return 1;
+    obj_new = LS_HEAD + (size_t)dw * dh * 2;
+    tail = *n - obj_old;
+    if (!(out = (uint8_t *)malloc(obj_new + tail)))
+        return 0;
+    src = *img + LS_HEAD;
+    for (y = 0; y < dh; y++)
+        for (x = 0; x < dw; x++) {
+            /* The source area [x0, x1) x [y0, y1), in source pixels. */
+            float x0 = (float)x * sw / dw, x1 = (float)(x + 1) * sw / dw;
+            float y0 = (float)y * sh / dh, y1 = (float)(y + 1) * sh / dh;
+            float acc[4] = { 0, 0, 0, 0 }, wt = 0;
+            uint32_t sx, sy;
+            uint16_t px;
+
+            for (sy = (uint32_t)y0; (float)sy < y1 && sy < sh; sy++) {
+                float fy = ((float)sy + 1 < y1 ? (float)sy + 1 : y1) -
+                           ((float)sy > y0 ? (float)sy : y0);
+
+                for (sx = (uint32_t)x0; (float)sx < x1 && sx < sw; sx++) {
+                    float fx = ((float)sx + 1 < x1 ? (float)sx + 1 : x1) -
+                               ((float)sx > x0 ? (float)sx : x0);
+                    uint16_t v = (uint16_t)(src[((size_t)sy * sw + sx) * 2] |
+                                 src[((size_t)sy * sw + sx) * 2 + 1] << 8);
+
+                    acc[0] += fx * fy * (float)((v >> 10) & 31);
+                    acc[1] += fx * fy * (float)((v >> 5) & 31);
+                    acc[2] += fx * fy * (float)(v & 31);
+                    acc[3] += fx * fy * (float)(v >> 15);
+                    wt += fx * fy;
+                }
+            }
+            px = (uint16_t)((acc[3] / wt >= 0.5f ? 0x8000u : 0u) |
+                            (uint16_t)(acc[0] / wt + 0.5f) << 10 |
+                            (uint16_t)(acc[1] / wt + 0.5f) << 5 |
+                            (uint16_t)(acc[2] / wt + 0.5f));
+            out[LS_HEAD + ((size_t)y * dw + x) * 2] = (uint8_t)px;
+            out[LS_HEAD + ((size_t)y * dw + x) * 2 + 1] = (uint8_t)(px >> 8);
+        }
+    nw = (uint32_t)(obj_new - 4);
+    w[0] = (w[0] & 0xff000000u) | nw;
+    w[2] = dw;
+    w[3] = dh;
+    memcpy(out, w, sizeof w);
+    memcpy(out + obj_new, *img + obj_old, tail);
+    free(*img);
+    *img = out;
+    *n = obj_new + tail;
+    *size = nw;
+    return 1;
+}
+
+/* A whole on-disk image appended: its offset in the file the game sees. */
+static uint64_t tail_raw(const uint8_t *img, size_t n)
+{
+    size_t at = (s_tail_n + 3) & ~(size_t)3;
+    uint8_t *g;
+
+    if (s_tail_at + at + n >= (512ull << 20) ||
+        !(g = (uint8_t *)realloc(s_tail, at + n)))
+        return 0;
+    s_tail = g;
+    memset(s_tail + s_tail_n, 0, at - s_tail_n);
+    memcpy(s_tail + at, img, n);
+    s_tail_n = at + n;
+    return s_tail_at + at;
+}
+
+static void merge_pc(void)
+{
+    uint8_t hdr[R2_HEADER_SIZE], *dir = NULL, *img = NULL;
+    uint32_t dir_off, count, i, r2_size;
+    unsigned added = 0, replaced = 0, failed = 0;
+    size_t bytes = 0;
+
+    if (!pc_fsd_size(PC_R2, &r2_size) ||
+        !pc_fsd_read(PC_R2, 0, hdr, sizeof hdr) ||
+        !r2_header(hdr, sizeof hdr, &dir_off, &count) ||
+        (uint64_t)dir_off + (uint64_t)count * R2_DIRENT_SIZE > r2_size ||
+        !(dir = (uint8_t *)malloc((size_t)count * R2_DIRENT_SIZE)) ||
+        !pc_fsd_read(PC_R2, dir_off, dir, (size_t)count * R2_DIRENT_SIZE)) {
+        LOGW("bonus_tracks: the Hydro.fsd's HT.R2 does not read; no bonus "
+             "tracks");
+        free(dir);
+        return;
+    }
+    for (i = 0; i < count; i++) {
+        const uint8_t *rec = dir + (size_t)i * R2_DIRENT_SIZE;
+        r2_entry_t e;
+        int k;
+        size_t n;
+        uint64_t at;
+        uint8_t *ent;
+
+        r2_entry(rec, &e);
+        k = arcade_index(e.name);
+        if (!pc_wanted(e.name, k >= 0))
+            continue;
+        /* The object, its reference count again, the references, its
+         * name again: as it lies in the file. */
+        n = (size_t)e.size + 8 + (size_t)e.nref * R2_REF_SIZE + R2_NAME_LEN;
+        if (e.nref > 0x10000 || (uint64_t)e.off + n > r2_size ||
+            !(img = (uint8_t *)malloc(n)) ||
+            !pc_fsd_read(PC_R2, e.off, img, n) ||
+            !fit_banner(e.name, &img, &n, &e.size) ||
+            !(at = tail_raw(img, n)) ||
+            !(ent = (uint8_t *)malloc(R2_DIRENT_SIZE))) {
+            free(img);
+            img = NULL;
+            failed++;
+            continue;
+        }
+        free(img);
+        img = NULL;
+        memcpy(ent, rec, R2_DIRENT_SIZE);
+        {
+            uint32_t a = (uint32_t)at;
+            memcpy(ent, &a, 4);
+            memcpy(ent + 4, &e.size, 4);
+        }
+        if (k >= 0) {
+            if (add_overlay((uint64_t)s_dir_off + (uint64_t)k * R2_DIRENT_SIZE,
+                            R2_DIRENT_SIZE, ent))
+                replaced++;
+        } else if (add_overlay((uint64_t)s_dir_off +
+                               (uint64_t)(s_count + s_nnew + s_npc) *
+                               R2_DIRENT_SIZE, R2_DIRENT_SIZE, ent)) {
+            s_npc++;
+            added++;
+        }
+        bytes += n;
+    }
+    free(dir);
+    s_pc_done = !failed && added + replaced > 0;
+    LOGI("bonus_tracks: %u object(s) added and %u replaced from the PC "
+         "release's HT.R2 (%u KB)%s", added, replaced, (unsigned)(bytes >> 10),
+         failed ? "; some did not read" : "");
+    if (failed)
+        LOGW("bonus_tracks: %u object(s) of the PC's HT.R2 did not read",
+             failed);
+}
+
 static void build(const char *r2_path)
 {
     HANDLE h = CreateFileA(r2_path, GENERIC_READ, FILE_SHARE_READ, NULL,
@@ -773,10 +1011,12 @@ static void build(const char *r2_path)
         free(texels);
         free(hd);
     }
-    if (s_nnew) {
+    if (s_pc)
+        merge_pc();
+    if (s_nnew || s_npc) {
         /* The header's entry count, so the game reads the new entries. */
         uint8_t *cnt = (uint8_t *)malloc(4);
-        uint32_t c = count + s_nnew;
+        uint32_t c = count + s_nnew + s_npc;
         if (cnt) {
             memcpy(cnt, &c, 4);
             add_overlay(0x2c, 4, cnt);
@@ -791,6 +1031,11 @@ static void build(const char *r2_path)
          "of models appended", done, s_npng, (unsigned)(s_tail_n >> 10));
 }
 
+int tex_mods_pc_merged(void)
+{
+    return s_pc_done;
+}
+
 /* ---- the game's file calls ---------------------------------------------- */
 static int is_r2(const char *path)
 {
@@ -803,7 +1048,7 @@ void tex_mods_opened(const char *path, HANDLE h, DWORD access)
 {
     int i;
 
-    if (!s_ready || !s_npng || h == INVALID_HANDLE_VALUE ||
+    if (!s_ready || (!s_npng && !s_pc) || h == INVALID_HANDLE_VALUE ||
         (access & (GENERIC_WRITE | FILE_APPEND_DATA)) || !is_r2(path))
         return;
     EnterCriticalSection(&s_cs);

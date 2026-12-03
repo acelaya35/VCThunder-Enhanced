@@ -278,6 +278,17 @@ static void countdown_digit(void *mesh, float x, float y, float z, int flag,
         }
         return;
     }
+    /* The track select's BONUS row (hydro_tracks.c) below it: the same
+     * place and size, drawn now over what is drawn so far. */
+    if (hydro_tracks_active()) {
+        zstate_fn zstate = (zstate_fn)(uintptr_t)FN_ZSTATE;
+        int old = zstate(3);
+
+        ((draw_ortho_fn)(uintptr_t)FN_DRAW_ORTHO)(mesh, mx, CD_Y, z, flag,
+                                                  scale * CD_SCALE);
+        zstate(old);
+        return;
+    }
     ((draw_ortho_fn)(uintptr_t)FN_DRAW_ORTHO)(mesh, x, y, z, flag, scale);
 }
 
@@ -402,21 +413,33 @@ static int call_to(uint32_t site, uint32_t target)
     return (uint32_t)((int32_t)site + 5 + rel) == target;
 }
 
+/* The countdown's two digits, for either screen's row. */
+static int s_cd_hooked;
+
+void hydro_boats_hook_countdown(void)
+{
+    if (s_cd_hooked)
+        return;
+    s_cd_hooked = -1;
+    if (call_to(SITE_TENS, FN_DRAW_ORTHO) && call_to(SITE_ONES, FN_DRAW_ORTHO) &&
+        patch_call(SITE_TENS, (void *)countdown_tens) &&
+        patch_call(SITE_ONES, (void *)countdown_ones))
+        s_cd_hooked = 1;
+}
+
 static void hook(void)
 {
     if (s_hooked)
         return;
-    if (!call_to(SITE_TENS, FN_DRAW_ORTHO) ||
-        !call_to(SITE_ONES, FN_DRAW_ORTHO) || !call_to(SITE_TOP, FN_TOP) ||
+    hydro_boats_hook_countdown();
+    if (s_cd_hooked < 0 || !call_to(SITE_TOP, FN_TOP) ||
         !hook_item_read() || !hook_end()) {
         s_hooked = -1;
         LOGW("bonus_boats: the countdown's calls are not where expected; "
              "no BONUS row is drawn");
         return;
     }
-    if (patch_call(SITE_TENS, (void *)countdown_tens) &&
-        patch_call(SITE_ONES, (void *)countdown_ones) &&
-        patch_call(SITE_TOP, (void *)boat_top))
+    if (patch_call(SITE_TOP, (void *)boat_top))
         s_hooked = 1;
     else
         s_hooked = -1;

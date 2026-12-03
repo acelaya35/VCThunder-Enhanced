@@ -83,6 +83,9 @@ enum {
     IDC_SHOW_LOGS,
     /* Files & Logging: `extract`, Hydro's assets into the mods folder. */
     IDC_EXTRACT,
+    /* The Hydro card's second button: the PC release's Hydro.fsd, for the
+     * console tracks (bonus_tracks). */
+    IDC_IMPORT_PC_HYDRO,
     /* The Graphics page's Bezel box, one of each per row (MODEL_BEZELS),
      * and Ultimate's way back to Arctic's art. */
     IDC_BEZEL_ENABLE = 400,
@@ -188,6 +191,8 @@ extern const char k_driving_hint[];
 
 int  import_running(void);
 void import_pick(void);                 /* the system's file dialog         */
+void import_pick_pc_hydro(void);        /* ... for the PC's Hydro.fsd        */
+int  import_pc_hydro_present(void);     /* it is imported, or named         */
 int  import_beside_exe(void);           /* 1 when it started importing      */
 /* As the window opens: the CHDs dropped on the exe, or those beside it. */
 void import_open(void);

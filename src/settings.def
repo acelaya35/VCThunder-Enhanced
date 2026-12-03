@@ -105,6 +105,14 @@ SETTING("graphics", "bonus_boats",
              "Hydro Thunder's four bonus boats. Arcade: secret, picked with "
              "their codes, as the cabinet. Always: a BONUS row on the boat "
              "select, the wheel's travel shared by all 13 boats."))
+SETTING("graphics", "bonus_tracks",
+        STORE(VCT_STORE_ENUM, bonus_tracks, "arcade", "arcade|always", 0, 0),
+        SHOW(GROUP_GFX_PICTURE, "Bonus tracks", ST_ENUM, SF_UNSHIPPED,
+             WARNING_NONE,
+             "Hydro Thunder's console tracks, Catacomb and Castle Von Dandy, "
+             "from your own PC release's Hydro.fsd: Import it like a CHD "
+             "(or drop it, or its folder, on VCThunder.exe). Arcade: the "
+             "cabinet's tracks only. Always: they join the track select."))
 SETTING("graphics", "frame_rate",
         STORE(VCT_STORE_ENUM, frame_rate, "30", "30|60|120|240", 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Frame rate", ST_ENUM, SF_UNSHIPPED, WARNING_NONE,
@@ -698,6 +706,13 @@ SETTING("paths", "save_dir",
              SF_REQUIRED | SF_DIR | SF_ADVANCED, WARNING_NONE,
              "High scores and the games' own operator settings. Another "
              "folder starts them from scratch."))
+SETTING("paths", "pc_hydro_fsd",
+        STORE(VCT_STORE_STR, pc_hydro_fsd, "", NULL, 0, 0),
+        SHOW(PAGE_FILES, "PC Hydro Thunder's Hydro.fsd", ST_TEXT,
+             SF_ADVANCED | SF_UNSHIPPED, WARNING_NONE,
+             "Your own copy of the PC release's Hydro.fsd, for bonus_tracks. "
+             "Empty: the one the launcher's Import put in the data folder "
+             "(data\\hydro_pc\\Hydro.fsd)."))
 SETTING("paths", "mods_dir",
         STORE(VCT_STORE_STR, mods_dir, "mods", NULL, 0, 0),
         SHOW(PAGE_FILES, "Mods folder", ST_TEXT,

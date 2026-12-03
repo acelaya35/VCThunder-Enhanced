@@ -2851,6 +2851,93 @@ static void menu_present(SDL_GPUTexture *swap, Uint32 cw, Uint32 ch)
     SDL_EndGPURenderPass(pass);
 }
 
+/* A picture laid over the game's own: premultiplied RGBA of pw x ph,
+ * placed at x, y, w, h in pixels of the game's visible raster, scaled
+ * with the picture wherever the layout puts it. w 0 takes it away. For the host's
+ * additions to a game screen (hydro_tracks.c's BONUS row). */
+static uint8_t *s_pict_px;
+static size_t s_pict_cap;
+static int s_pict_w, s_pict_h, s_pict_dirty, s_pict_tex_w, s_pict_tex_h;
+static int s_pict_at[4];
+static SDL_GPUTexture *s_pict_tex;
+
+void __stdcall vglPictureImage(int x, int y, int w, int h, int pw, int ph,
+                               const void *rgba)
+{
+    if (w <= 0 || h <= 0 || pw <= 0 || ph <= 0 || !rgba || pw > 4096 ||
+        ph > 4096) {
+        s_pict_w = s_pict_h = 0;
+        return;
+    }
+    if ((size_t)pw * ph * 4 > s_pict_cap) {
+        uint8_t *n = (uint8_t *)realloc(s_pict_px, (size_t)pw * ph * 4);
+
+        if (!n)
+            return;
+        s_pict_px = n;
+        s_pict_cap = (size_t)pw * ph * 4;
+    }
+    memcpy(s_pict_px, rgba, (size_t)pw * ph * 4);
+    s_pict_w = pw;
+    s_pict_h = ph;
+    s_pict_at[0] = x;
+    s_pict_at[1] = y;
+    s_pict_at[2] = w;
+    s_pict_at[3] = h;
+    s_pict_dirty = 1;
+}
+
+static void pict_upload(void)
+{
+    if (!s_pict_w || !s_pict_dirty || s_lost)
+        return;
+    if (s_pict_tex && (s_pict_tex_w != s_pict_w || s_pict_tex_h != s_pict_h)) {
+        SDL_ReleaseGPUTexture(device(), s_pict_tex);
+        s_pict_tex = NULL;
+    }
+    if (!s_pict_tex) {
+        s_pict_tex = make_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                                  SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                                  (unsigned)s_pict_w, (unsigned)s_pict_h, 1);
+        if (!s_pict_tex)
+            return;
+        s_pict_tex_w = s_pict_w;
+        s_pict_tex_h = s_pict_h;
+    }
+    if (queue_rgba(s_pict_tex, 0, (unsigned)s_pict_w, (unsigned)s_pict_h,
+                   s_pict_px))
+        s_pict_dirty = 0;
+}
+
+static void pict_present(SDL_GPUTexture *swap, Uint32 cw, Uint32 ch,
+                         const vgl_rect_t *pic)
+{
+    SDL_GPUColorTargetInfo ct;
+    SDL_GPURenderPass *pass;
+    vgl_rect_t r;
+
+    if (!s_pict_w || !s_pict_tex || s_pict_dirty || !cw || !ch || !pic ||
+        pic->w <= 0 || pic->h <= 0 || s_rw <= 0 || s_rh <= 0)
+        return;
+    if (!s_menu_pipe && present_sampler())
+        s_menu_pipe = swapchain_pipeline(1);
+    if (!s_menu_pipe)
+        return;
+    r.x = pic->x + (int)((long long)s_pict_at[0] * pic->w / s_rw);
+    r.y = pic->y + (int)((long long)s_pict_at[1] * pic->h / s_rh);
+    r.w = (int)((long long)s_pict_at[2] * pic->w / s_rw);
+    r.h = (int)((long long)s_pict_at[3] * pic->h / s_rh);
+    memset(&ct, 0, sizeof ct);
+    ct.texture = swap;
+    ct.load_op = SDL_GPU_LOADOP_LOAD;
+    ct.store_op = SDL_GPU_STOREOP_STORE;
+    pass = SDL_BeginGPURenderPass(s_cmd, &ct, 1, NULL);
+    if (!pass)
+        return;
+    swapchain_quad(pass, s_menu_pipe, s_pict_tex, cw, ch, &r);
+    SDL_EndGPURenderPass(pass);
+}
+
 void __stdcall vglSetMaterial(int on)
 {
     vgl_cfg.material = on != 0;
@@ -4563,6 +4650,7 @@ static void present_frame(void)
 
         QueryPerformanceCounter(&t0);
         menu_upload();
+        pict_upload();
         prepare_display(cmd);
         QueryPerformanceCounter(&t1);
         s_tm_post += elapsed_ms(t0, t1);
@@ -4576,6 +4664,7 @@ static void present_frame(void)
         blit(cmd, s_display, 0, 0, s_rw * s_scale, s_rh * s_scale,
              swap, pic.x, pic.y, pic.w, pic.h, SDL_GPU_LOADOP_CLEAR,
              SDL_GPU_FILTER_LINEAR);
+    pict_present(swap, cw, ch, &pic);
     menu_present(swap, cw, ch);
     {
         LARGE_INTEGER t0, t1;

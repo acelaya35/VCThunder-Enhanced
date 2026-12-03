@@ -76,6 +76,15 @@ ingest_result_t ingest_folder(const wchar_t *dir, const char *data_dir,
                               int replace, const ingest_ui_t *ui,
                               ingest_ident_t *ident, char *why, size_t whysz);
 
+/* The player's own PC Hydro Thunder (ingest_pc.c): 1 when `path` is its
+ * Hydro.fsd, or the folder it is in, with the file in fsd. */
+int ingest_pc_hydro_source(const wchar_t *path, wchar_t fsd[MAX_PATH]);
+/* That Hydro.fsd copied to <data_dir>\hydro_pc\Hydro.fsd, for
+ * bonus_tracks. */
+ingest_result_t ingest_pc_hydro(const wchar_t *fsd, const char *data_dir,
+                                const ingest_ui_t *ui, ingest_ident_t *ident,
+                                char *why, size_t whysz);
+
 /* The CHDs and CD images in `dir` to import for every title not yet in
  * data_dir, at most one per title and in title order (a base before its
  * update): the registered build if one is there, else another build of it,

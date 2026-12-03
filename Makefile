@@ -274,6 +274,7 @@ $(VGL_DEF): renderer/api/entries.def Makefile
 	   echo "    vglVanilla@4 = vglVanilla@4"; \
 	   echo "    vglSetOption@8 = vglSetOption@8"; \
 	   echo "    vglMenuImage@12 = vglMenuImage@12"; \
+	   echo "    vglPictureImage@28 = vglPictureImage@28"; \
 	   echo "    vglSetTextureName@12 = vglSetTextureName@12"; \
 	   echo "    vglAddUserProp@28 = vglAddUserProp@28"; \
 	   echo "    vglUserPropTexture@12 = vglUserPropTexture@12"; \
@@ -282,7 +283,7 @@ $(VGL_DEF): renderer/api/entries.def Makefile
 	   echo "    vglSetPropTexture@16 = vglSetPropTexture@16"; \
 	   echo "    vglSetEmissive@20 = vglSetEmissive@20"; \
 	   echo "    _grLfbReadRegion@28 = grLfbReadRegion@28"; } > $@
-	@echo "generated $@ ($$(grep -c '^VGL_ENTRY' $<) game entry points + 22)"
+	@echo "generated $@ ($$(grep -c '^VGL_ENTRY' $<) game entry points + 23)"
 
 # THE CHD IMPORTER'S TWO THIRD-PARTY DECODERS, fetched by `make deps` like SDL3
 # and never committed: zlib's inflate (zlib licence) for a CHD's `zlib` hunks,

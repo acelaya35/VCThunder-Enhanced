@@ -44,6 +44,13 @@ static const struct { int width, height; } GLIDE_RESOLUTION[] = {
  * (window.c) sizes the window and decides the aspect. */
 static int  s_game_width, s_game_height;
 static int  s_view_width, s_view_height;
+
+/* The visible raster the game composes into (widescreen widens it). */
+void glide_view_size(int *w, int *h)
+{
+    *w = s_view_width;
+    *h = s_view_height;
+}
 static int  s_native_lfb_width;
 static int  s_resize_watch;
 static int  s_geometry_reported;
@@ -1779,6 +1786,7 @@ static void gl_buffer_swap(int interval)
     boost_frame();
     tweak_menu_frame(s_glide);
     hydro_boats_frame();
+    hydro_tracks_frame(s_glide);
     class_view_key();
     vanilla_key();
     /* Both titles fill their checksum cells during module init, well before

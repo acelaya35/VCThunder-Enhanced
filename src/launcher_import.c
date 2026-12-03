@@ -139,12 +139,14 @@ void import_pick(void)
     buf[0] = 0;
     ofn.lStructSize = sizeof ofn;
     ofn.hwndOwner = launcher_window();
-    ofn.lpstrFilter = L"MAME CHDs and CD images (*.chd, *.cue, *.toc, *.iso, "
-                      L"*.bin)\0*.chd;*.cue;*.toc;*.iso;*.bin\0"
+    ofn.lpstrFilter = L"MAME CHDs, CD images and PC Hydro Thunder's Hydro.fsd "
+                      L"(*.chd, *.cue, *.toc, *.iso, *.bin, *.fsd)\0"
+                      L"*.chd;*.cue;*.toc;*.iso;*.bin;*.fsd\0"
                       L"All files\0*.*\0";
     ofn.lpstrFile = buf;
     ofn.nMaxFile = sizeof buf / sizeof buf[0];
-    ofn.lpstrTitle = L"Import a game from your MAME CHD";
+    ofn.lpstrTitle = L"Import a game from your MAME CHD, or your PC Hydro "
+                     L"Thunder's Hydro.fsd";
     ofn.Flags = OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST |
                 OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
     if (!GetOpenFileNameW(&ofn))
@@ -158,6 +160,47 @@ void import_pick(void)
             _snwprintf(picked[n++], MAX_PATH, L"%ls\\%ls", buf, p);
     }
     import_begin((const wchar_t (*)[MAX_PATH])picked, n);
+}
+
+/* The PC Hydro Thunder's Hydro.fsd, from the system's file dialog. */
+void import_pick_pc_hydro(void)
+{
+    static wchar_t picked[1][MAX_PATH];
+    OPENFILENAMEW ofn;
+
+    if (import_running())
+        return;
+    memset(&ofn, 0, sizeof ofn);
+    picked[0][0] = 0;
+    ofn.lStructSize = sizeof ofn;
+    ofn.hwndOwner = launcher_window();
+    ofn.lpstrFilter = L"PC Hydro Thunder's archive (Hydro.fsd)\0*.fsd\0"
+                      L"All files\0*.*\0";
+    ofn.lpstrFile = picked[0];
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrTitle = L"Import the bonus tracks from your PC Hydro Thunder's "
+                     L"Hydro.fsd";
+    ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
+                OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    if (GetOpenFileNameW(&ofn))
+        import_begin((const wchar_t (*)[MAX_PATH])picked, 1);
+}
+
+/* The PC's Hydro.fsd is there: where [paths] pc_hydro_fsd names it, or
+ * where the import puts it. */
+int import_pc_hydro_present(void)
+{
+    const char *named = model_value("paths", "pc_hydro_fsd");
+    char path[MAX_PATH + 32];
+    DWORD a;
+
+    if (named && named[0])
+        snprintf(path, sizeof path, "%s", named);
+    else
+        snprintf(path, sizeof path, "%s\\hydro_pc\\Hydro.fsd",
+                 model_value("paths", "data_dir"));
+    a = GetFileAttributesA(path);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 /* The CHDs beside VCThunder.exe, for each game not imported yet: 1 when it

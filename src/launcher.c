@@ -3516,6 +3516,9 @@ static void render_home(void)
         int floor_h = pad_top + CTRL_H + pad_bottom;
         HFONT title_font = s_tiny ? theme_title_small_font() : theme_title_font();
         int title_h[PLAY_TITLES], status_h[PLAY_TITLES], card_h[PLAY_TITLES];
+        /* Hydro's card has a second button under Play, in two columns: its
+         * console tracks from the PC release's Hydro.fsd. */
+        int sub_h = CTRL_H, sub_gap = 10;
         int ready[PLAY_TITLES];
         char status[PLAY_TITLES][MAX_PATH + 96];
         const char *name[PLAY_TITLES];
@@ -3560,11 +3563,18 @@ static void render_home(void)
             status_h[i] = text_block_height(theme_font(), status[i], status_w);
             card_h[i] = pad_top + title_h[i] + 6 + status_h[i] + pad_bottom +
                         (columns == 1 ? 0 : 14 + play_h);
+            if (columns == 2 && !strcmp(k_play[i].id, "hydro") && ready[i])
+                card_h[i] += sub_gap + sub_h;
             if (card_h[i] < floor_h)
                 card_h[i] = floor_h;
         }
         for (i = 0; i < PLAY_TITLES; i += columns) {
-            int row_h = card_h[i], c;
+            int row_h = card_h[i], c, row_sub = 0;
+
+            /* A row with Hydro's second button keeps its Play buttons level. */
+            for (c = 0; c < columns && i + c < PLAY_TITLES; c++)
+                row_sub |= columns == 2 && !strcmp(k_play[i + c].id, "hydro") &&
+                           ready[i + c];
 
             for (c = 1; c < columns && i + c < PLAY_TITLES; c++)
                 row_h = max(row_h, card_h[i + c]);
@@ -3577,8 +3587,11 @@ static void render_home(void)
                 int path_y = title_y + title_h[t] + 6;
                 int play_x = columns == 1 ?
                     card_x + card_w - play_w - play_inset : card_x + 18;
+                int sub = columns == 2 && !strcmp(k_play[t].id, "hydro") &&
+                          ready[t];
                 int play_y = columns == 1 ? card_y + (row_h - play_h) / 2 :
-                                            card_y + row_h - pad_bottom - play_h;
+                                            card_y + row_h - pad_bottom - play_h -
+                                            (row_sub ? sub_gap + sub_h : 0);
                 HWND play, title_label, card = NULL;
 
                 if (theme_dark()) {
@@ -3616,6 +3629,17 @@ static void render_home(void)
                     SendMessage(play, WM_SETFONT, (WPARAM)theme_play_font(), TRUE);
                 EnableWindow(play, !import_running() &&
                                    (ready[t] ? settings_valid : importable));
+                if (sub) {
+                    HWND b = make_control(0, "BUTTON",
+                        import_pc_hydro_present() ?
+                            "Bonus tracks: PC Hydro.fsd imported (import again...)" :
+                            "Import bonus tracks from your PC Hydro.fsd...",
+                        BS_PUSHBUTTON | WS_TABSTOP, play_x,
+                        play_y + play_h + sub_gap, play_w, sub_h, s_page,
+                        IDC_IMPORT_PC_HYDRO);
+
+                    EnableWindow(b, !import_running());
+                }
                 if (card)
                     SetWindowPos(card, HWND_BOTTOM, 0, 0, 0, 0,
                                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -6163,6 +6187,10 @@ static void handle_command(WPARAM wparam, LPARAM lparam)
     }
     if (id == IDC_IMPORT && notify == BN_CLICKED) {
         import_pick();
+        return;
+    }
+    if (id == IDC_IMPORT_PC_HYDRO && notify == BN_CLICKED) {
+        import_pick_pc_hydro();
         return;
     }
     if (id == IDC_IMPORT_CANCEL && notify == BN_CLICKED) {

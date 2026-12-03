@@ -1548,6 +1548,11 @@ ingest_result_t ingest_file(const wchar_t *path, const char *data_dir,
                             int replace, unsigned jobs, const ingest_ui_t *ui,
                             ingest_ident_t *ident, char *why, size_t whysz)
 {
+    wchar_t fsd[MAX_PATH];
+
+    /* The PC Hydro Thunder's archive, or its install folder. */
+    if (ingest_pc_hydro_source(path, fsd))
+        return ingest_pc_hydro(fsd, data_dir, ui, ident, why, whysz);
     if (is_dir(path))
         return ingest_folder(path, data_dir, replace, ui, ident, why, whysz);
     if (iso_file_name(path))
@@ -1807,7 +1812,11 @@ int ingest_dropped(int argc, char **argv)
     for (i = 1; i < argc; i++) {
         wchar_t w[MAX_PATH];
         MultiByteToWideChar(CP_ACP, 0, argv[i], -1, w, MAX_PATH);
-        if (!ends_chd(argv[i]) && !iso_file_name(w))
+        wchar_t fsd[MAX_PATH];
+
+        /* ... or the PC Hydro Thunder's Hydro.fsd, or its folder. */
+        if (!ends_chd(argv[i]) && !iso_file_name(w) &&
+            !ingest_pc_hydro_source(w, fsd))
             return 0;
     }
     return argc >= 2;

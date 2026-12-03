@@ -889,6 +889,15 @@ void glide_vanilla_off(void);         /* F12's plain game ends */
 void hydro_boats_frame(void);
 int  hydro_boats_active(void);
 int  hydro_boats_slots(float *lo, float *hi, int *current);
+void hydro_boats_hook_countdown(void);
+/* [graphics] bonus_tracks (hydro_tracks.c): the track table and select. */
+void hydro_tracks_frame(HMODULE glide);
+/* glide_bind.c: the visible raster's size, 0 before the game opens it. */
+void glide_view_size(int *w, int *h);
+int  hydro_tracks_active(void);
+int  hydro_tracks_slots(float *lo, float *hi, int *current);
+/* tex_mods.c: the PC release's console tracks are in the HT.R2 read. */
+int  tex_mods_pc_merged(void);
 
 /* `aspect` names an output shape. Defined in window.c, which is the file that
  * turns one into a client rectangle; config.c uses them to settle `aspect`
@@ -964,6 +973,7 @@ typedef struct {
     char exe[MAX_PATH];
     char data_dir[MAX_PATH];
     char save_dir[MAX_PATH];
+    char pc_hydro_fsd[MAX_PATH]; /* the player's own PC Hydro.fsd (pc_fsd.c) */
     char mods_dir[MAX_PATH]; /* mods/<title>/: the export and its edits     */
     int  mod_sounds;         /* [mods] sounds: play edited sounds found there */
     int  mod_textures;       /* [mods] textures: use edited textures        */
@@ -987,6 +997,7 @@ typedef struct {
     unsigned fog_distance;/* fog reaches this % as far; 100 = the game's own  */
     char boost_effect[16];/* off | subtle | normal | intense (boost.c)        */
     char bonus_boats[8];  /* arcade | always: Hydro's boat select (hydro_boats.c) */
+    char bonus_tracks[8]; /* arcade | always: Catacomb, Castle Von Dandy (tex_mods.c) */
     int  fullscreen;      /* start borderless-fullscreen; Alt+Enter toggles   */
     char aspect[16];      /* raster | 4:3 | 16:9 | stretch; see window.c   */
     char bezel[MAX_PATH]; /* bezel art, a PNG; "off" or "" = none          */

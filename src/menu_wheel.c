@@ -99,6 +99,21 @@ static int hydro_select(menu_screen_t *s)
     a = (bit & G->menu_sel_states_a) != 0;
     /* [graphics] bonus_boats = always: the boat select's 13 slots
      * (hydro_boats.c) in place of its 9 items. */
+    /* [graphics] bonus_tracks = always: the track select's slots
+     * (hydro_tracks.c), its BONUS row after the open items. */
+    if (a && hydro_tracks_active()) {
+        int cur_t = -1, n = hydro_tracks_slots(s->lo, s->hi, &cur_t);
+
+        if (n > 0) {
+            s->kind = MENU_POSITION;
+            s->screen = 1;
+            s->n = n;
+            s->index = cur_t;
+            s->field = peek_f(G->menu_steer + G->menu_sel_field);
+            s->wrap = 1;
+            return 1;
+        }
+    }
     if (!a && hydro_boats_active()) {
         int cur13 = -1, n = hydro_boats_slots(s->lo, s->hi, &cur13);
 
