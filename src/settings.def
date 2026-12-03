@@ -98,6 +98,13 @@ SETTING("graphics", "boost_effect",
              "While boosting, the edges of the picture streak outward (graphics "
              "card), Hydro's view widens, and in both games the sound muffles "
              "as a long boost goes on."))
+SETTING("graphics", "bonus_boats",
+        STORE(VCT_STORE_ENUM, bonus_boats, "arcade", "arcade|always", 0, 0),
+        SHOW(GROUP_GFX_PICTURE, "Bonus boats", ST_ENUM, SF_UNSHIPPED,
+             WARNING_NONE,
+             "Hydro Thunder's four bonus boats. Arcade: secret, picked with "
+             "their codes, as the cabinet. Always: a BONUS row on the boat "
+             "select, the wheel's travel shared by all 13 boats."))
 SETTING("graphics", "frame_rate",
         STORE(VCT_STORE_ENUM, frame_rate, "30", "30|60|120|240", 0, 0),
         SHOW(GROUP_GFX_PICTURE, "Frame rate", ST_ENUM, SF_UNSHIPPED, WARNING_NONE,

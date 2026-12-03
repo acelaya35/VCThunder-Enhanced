@@ -885,6 +885,10 @@ int  window_input_focused(void);    /* the [controls] input_background policy */
 void tweak_menu_frame(HMODULE glide);
 int  tweak_menu_holds_escape(void);   /* Escape is the menu's, not a quit */
 void glide_vanilla_off(void);         /* F12's plain game ends */
+/* [graphics] bonus_boats (hydro_boats.c): the boat select's 13 slots. */
+void hydro_boats_frame(void);
+int  hydro_boats_active(void);
+int  hydro_boats_slots(float *lo, float *hi, int *current);
 
 /* `aspect` names an output shape. Defined in window.c, which is the file that
  * turns one into a client rectangle; config.c uses them to settle `aspect`
@@ -982,6 +986,7 @@ typedef struct {
     unsigned lod_distance;/* mesh detail switch distance, %; 500 = always full */
     unsigned fog_distance;/* fog reaches this % as far; 100 = the game's own  */
     char boost_effect[16];/* off | subtle | normal | intense (boost.c)        */
+    char bonus_boats[8];  /* arcade | always: Hydro's boat select (hydro_boats.c) */
     int  fullscreen;      /* start borderless-fullscreen; Alt+Enter toggles   */
     char aspect[16];      /* raster | 4:3 | 16:9 | stretch; see window.c   */
     char bezel[MAX_PATH]; /* bezel art, a PNG; "off" or "" = none          */

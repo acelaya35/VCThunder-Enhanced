@@ -1778,6 +1778,7 @@ static void gl_buffer_swap(int interval)
     ws_frame_boundary();
     boost_frame();
     tweak_menu_frame(s_glide);
+    hydro_boats_frame();
     class_view_key();
     vanilla_key();
     /* Both titles fill their checksum cells during module init, well before

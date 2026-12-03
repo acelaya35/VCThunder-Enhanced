@@ -76,11 +76,14 @@ static int index_sign(const menu_screen_t *s)
     return 1;
 }
 
-/* The item next to k on the wheel's `dir` side, or -1 at an end. */
+/* The item next to k on the wheel's `dir` side, or -1 at an end; on a
+ * screen that wraps, the far end. */
 static int neighbour(const menu_screen_t *s, int k, int dir)
 {
     int t = k + dir;
 
+    if (s->wrap && s->n > 1)
+        return (t + s->n) % s->n;
     if (t < 0 || t >= s->n)
         return -1;
     return t;

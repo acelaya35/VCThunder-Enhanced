@@ -97,6 +97,21 @@ static int hydro_select(menu_screen_t *s)
         !peek_u32(G->menu_sel_enable))
         return 0;
     a = (bit & G->menu_sel_states_a) != 0;
+    /* [graphics] bonus_boats = always: the boat select's 13 slots
+     * (hydro_boats.c) in place of its 9 items. */
+    if (!a && hydro_boats_active()) {
+        int cur13 = -1, n = hydro_boats_slots(s->lo, s->hi, &cur13);
+
+        if (n > 0) {
+            s->kind = MENU_POSITION;
+            s->screen = 2;
+            s->n = n;
+            s->index = cur13;
+            s->field = peek_f(G->menu_steer + G->menu_sel_field);
+            s->wrap = 1;
+            return 1;
+        }
+    }
     list = a ? G->menu_list_a : G->menu_list_b;
     stride = a ? G->menu_stride_a : G->menu_stride_b;
     count = a ? G->menu_count_a : G->menu_count_b;

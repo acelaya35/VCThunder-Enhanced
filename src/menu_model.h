@@ -57,6 +57,8 @@ typedef struct {
      * has not made its first pass. */
     int   index;
     float field;
+    /* Position screens: a step past either end goes round to the other. */
+    int   wrap;
 } menu_screen_t;
 
 /* The host this tick. */
